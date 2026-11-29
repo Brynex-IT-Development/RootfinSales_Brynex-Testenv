@@ -4,6 +4,7 @@ import { X, Edit, FileText, Check, ChevronRight, Send } from "lucide-react";
 import AttachmentDisplay from "../components/AttachmentDisplay";
 import baseUrl from "../api/api";
 import useSidebar from "../hooks/useSidebar";
+import { getStoreGstin, useActiveStores } from "../utils/storeService";
 
 const formatCurrency = (value) => {
   return new Intl.NumberFormat("en-IN", {
@@ -30,6 +31,7 @@ const PurchaseOrderDetail = () => {
   const API_URL = baseUrl?.baseUrl?.replace(/\/$/, "") || "http://localhost:7000";
 
   const [order, setOrder] = useState(null);
+  const { stores: activeStores } = useActiveStores();
   const [vendor, setVendor] = useState(null);
   const [orders, setOrders] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -201,7 +203,8 @@ const PurchaseOrderDetail = () => {
   // Get company details (you may need to fetch this from user/organization settings)
   const companyName = "Meenakshi Apparels"; // This should come from user/organization settings
   const companyAddress = "6182 MAINROAD, GANDHI NAGAR, DELHI-110051"; // This should come from user/organization settings
-  const companyGSTIN = "07AACPA8514M1ZX"; // This should come from user/organization settings
+  // GSTIN of the ordering store (from Manage Stores); blank when none is set
+  const companyGSTIN = getStoreGstin(activeStores, order.locCode, order.branch, order.warehouse);
   const companyCountry = "India";
 
   // Get vendor details
@@ -375,7 +378,7 @@ const PurchaseOrderDetail = () => {
                     <p className="font-semibold">{companyName}</p>
                     <p>{companyAddress}</p>
                     <p>{companyCountry}</p>
-                    <p>GSTIN {companyGSTIN}</p>
+                    {companyGSTIN && <p>GSTIN {companyGSTIN}</p>}
                   </div>
                 </div>
 

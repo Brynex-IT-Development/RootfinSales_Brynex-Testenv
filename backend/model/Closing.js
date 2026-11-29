@@ -28,6 +28,12 @@ const CloseSchema = new mongoose.Schema(
             type: String,
             default: ""
         },
+        // Denomination counts (500, 200, 100, 50, 20, 10, coins) from the day-close screen,
+        // so the day book report shows the same counts on any device
+        denominations: {
+            type: [Number],
+            default: undefined
+        },
         status: {
             type: String,
             enum: ["closed", "pending_approval"],

@@ -327,7 +327,9 @@ export const storeNameOptions = (stores, current = "") => {
     if (name && !names.includes(name)) names.push(name);
   });
   const cur = (current || "").trim();
-  if (cur && !names.includes(cur)) names.push(cur);
+  // Only add the current value when it isn't already one of the stores. Compare ignoring
+  // case/spacing, otherwise "Warehouse" and the backend's "warehouse" show up twice.
+  if (cur && !names.some((n) => normStoreName(n) === normStoreName(cur))) names.push(cur);
   return names;
 };
 
@@ -347,6 +349,7 @@ export const useActiveStores = () => {
     };
 
     load();
+    let lastLoad = Date.now();
 
     const handleUpdate = (e) => {
       if (e.detail && Array.isArray(e.detail)) {
@@ -356,10 +359,20 @@ export const useActiveStores = () => {
       }
     };
 
+    // A branch added in another tab (or by someone else) shows up when you come back
+    // to this page — re-fetch on focus, at most every 30 seconds.
+    const handleFocus = () => {
+      if (Date.now() - lastLoad < 30000) return;
+      lastLoad = Date.now();
+      load();
+    };
+
     window.addEventListener("rootfin-stores-updated", handleUpdate);
+    window.addEventListener("focus", handleFocus);
     return () => {
       isMounted = false;
       window.removeEventListener("rootfin-stores-updated", handleUpdate);
+      window.removeEventListener("focus", handleFocus);
     };
   }, []);
 
@@ -379,4 +392,17 @@ export const useActiveStores = () => {
     loading,
     refreshStores: fetchActiveStores
   };
+};
+
+/**
+ * GSTIN of a store, taken from the GST number entered for it in Manage Stores.
+ * Pass any mix of locCodes / store names (first match with a GST number wins).
+ * Returns "" when no GST number is set, so callers can hide the GSTIN line.
+ */
+export const getStoreGstin = (stores, ...namesOrCodes) => {
+  for (const key of namesOrCodes) {
+    const gst = (findStore(key, stores)?.gst || "").toString().trim();
+    if (gst) return gst;
+  }
+  return "";
 };

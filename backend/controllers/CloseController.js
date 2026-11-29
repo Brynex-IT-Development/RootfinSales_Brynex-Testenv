@@ -18,6 +18,9 @@ export const CloseController = async (req, res) => {
         //
         // The mapping is correct - totalCash → cash, totalAmount → Closecash
         const { totalBankAmount: bank, totalAmount: Closecash, locCode, date, totalCash: cash, email } = req.body;
+        const denominations = Array.isArray(req.body.denominations)
+            ? req.body.denominations.slice(0, 20).map((q) => Math.max(0, parseInt(q, 10) || 0))
+            : undefined;
         
         console.log("💰 Saving close data:", {
             receivedTotalCash: req.body.totalCash,
@@ -75,6 +78,7 @@ export const CloseController = async (req, res) => {
             existingClose.cash = cash;
             existingClose.Closecash = Closecash;
             existingClose.email = email;
+            if (denominations) existingClose.denominations = denominations;
             // Status is derived on the server only; any client-sent status is ignored.
             existingClose.status = closureStatusFor(closingDate, today);
 
@@ -98,6 +102,7 @@ export const CloseController = async (req, res) => {
                 locCode,
                 date: formattedDate,
                 email,
+                denominations,
                 status: closureStatusFor(closingDate, today)
             });
 

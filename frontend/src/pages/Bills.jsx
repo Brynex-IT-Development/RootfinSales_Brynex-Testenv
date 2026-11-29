@@ -10,9 +10,10 @@ import { mapLocNameToWarehouse as mapWarehouse } from "../utils/warehouseMapping
 import ImageUpload from "../components/ImageUpload";
 import useSidebar from "../hooks/useSidebar";
 import Header from "../components/Header";
-import { getActiveStores, storeNameOptions, useActiveStores, getUserStoreName } from "../utils/storeService.js";
+import { getActiveStores, storeNameOptions, useActiveStores, getUserStoreName, findStore } from "../utils/storeService.js";
 
 import AppSelect from "../components/AppSelect.jsx";
+import { printBills, downloadBillsPdf } from "../utils/billDocument.js";
 import RootfinConfirmModal from "../components/RootfinModal";
 const Label = ({ children, required = false }) => (
   <span className={`text-xs font-semibold uppercase tracking-[0.18em] ${required ? "text-[#ef4444]" : "text-[#64748b]"}`}>
@@ -939,6 +940,16 @@ const NewBillForm = ({ billId, isEditMode = false }) => {
   const billDateInputRef = useRef(null);
   const dueDateInputRef = useRef(null);
   const [warehouse, setWarehouse] = useState("Warehouse");
+  // Keep the selected warehouse spelled exactly like the backend store (e.g. "warehouse"),
+  // so the dropdown shows one entry and the value matches an option.
+  useEffect(() => {
+    if (!backendStores?.length || !warehouse) return;
+    const store = findStore(warehouse, backendStores);
+    if (store?.locName && store.locName !== warehouse) {
+      setWarehouse(store.locName);
+      setBranch((b) => (findStore(b, backendStores)?.locName === store.locName ? store.locName : b));
+    }
+  }, [backendStores, warehouse]);
   const [discount, setDiscount] = useState({ value: "0", type: "%" });
   const [applyDiscountAfterTax, setApplyDiscountAfterTax] = useState(false);
   const [totalTaxAmount, setTotalTaxAmount] = useState("");
@@ -1614,131 +1625,56 @@ const NewBillForm = ({ billId, isEditMode = false }) => {
     bulkScanBufferRef.current = "";
   };
 
+  // The box works for both a barcode scanner (types fast, then Enter) and the keyboard.
+  // Typing filters the list; Enter adds the item whose SKU/name matches what was typed.
   const handleBulkScanKeyDown = async (e) => {
-    if (bulkScanTimeoutRef.current) {
-      clearTimeout(bulkScanTimeoutRef.current);
-    }
-    
-    const char = e.key;
-    
-    if (char === "Enter") {
-      e.preventDefault();
-      const scannedCode = bulkScanBufferRef.current.trim();
-      
-      if (scannedCode.length > 0) {
-        await processBulkScan(scannedCode);
-        bulkScanBufferRef.current = "";
-        setBulkScanInput("");
-      }
-      return;
-    }
-    
-    if (char.length > 1) {
-      return;
-    }
-    
-    bulkScanBufferRef.current += char;
-    setBulkScanInput(bulkScanBufferRef.current);
-    
-    bulkScanTimeoutRef.current = setTimeout(() => {
+    if (e.key !== "Enter") return;
+    e.preventDefault();
+    const scannedCode = (e.currentTarget.value || "").trim();
+    if (!scannedCode) return;
+    const added = await processBulkScan(scannedCode);
+    if (added) {
       bulkScanBufferRef.current = "";
-    }, 100);
+      setBulkScanInput("");
+    }
   };
 
+  const addBulkItem = (foundItem) => {
+    setBulkScannedItems((prev) => {
+      const existingIndex = prev.findIndex((i) => i.item._id === foundItem._id);
+      if (existingIndex >= 0) {
+        const updated = [...prev];
+        updated[existingIndex] = { ...updated[existingIndex], quantity: updated[existingIndex].quantity + 1 };
+        return updated;
+      }
+      return [...prev, { item: foundItem, quantity: 1, sku: foundItem.sku || "" }];
+    });
+  };
+
+  // A purchase bill brings stock IN, so items are never limited by their current stock
+  // (the old check, copied from sales, blocked buying new or out-of-stock items).
   const processBulkScan = async (scannedCode) => {
-    console.log(`📱 Bulk scan: "${scannedCode}"`);
-    
-    try {
-      if (bulkItems.length === 0) {
-        console.log("⚠️ No items loaded yet");
-        alert("Items are still loading. Please wait.");
-        return;
-      }
-      
-      const foundItem = bulkItems.find(item => 
-        item.sku && item.sku.toLowerCase() === scannedCode.toLowerCase()
-      );
-      
-      if (foundItem) {
-        console.log(`✅ Found item:`, foundItem);
-        
-        // Get available stock for this item from the selected warehouse
-        let availableStock = 0;
-        if (foundItem.warehouseStocks && Array.isArray(foundItem.warehouseStocks)) {
-          if (!warehouse || warehouse === "All Stores") {
-            // Show total stock from all warehouses
-            const totalStock = foundItem.warehouseStocks.reduce((sum, ws) => {
-              return sum + (parseFloat(ws.availableForSale) || parseFloat(ws.stockOnHand) || 0);
-            }, 0);
-            availableStock = totalStock;
-          } else {
-            // Find stock for the specific warehouse
-            const warehouseStock = foundItem.warehouseStocks.find(ws => {
-              if (!ws.warehouse) return false;
-              
-              // Normalize warehouse names for comparison
-              const wsWarehouse = ws.warehouse.toString().toLowerCase().trim();
-              const selectedWarehouse = warehouse.toLowerCase().trim();
-              
-              // Direct match
-              if (wsWarehouse === selectedWarehouse) return true;
-              
-              // Handle warehouse mapping variations
-              const normalizedWs = mapWarehouse(ws.warehouse);
-              const normalizedSelected = mapWarehouse(warehouse);
-              
-              if (normalizedWs && normalizedSelected) {
-                return normalizedWs.toLowerCase().trim() === normalizedSelected.toLowerCase().trim();
-              }
-              
-              return false;
-            });
-            
-            availableStock = warehouseStock ? (parseFloat(warehouseStock.availableForSale) || parseFloat(warehouseStock.stockOnHand) || 0) : 0;
-          }
-        }
-        
-        console.log(`📊 Available stock for ${foundItem.itemName}: ${availableStock}`);
-        
-        setBulkScannedItems(prev => {
-          const existingIndex = prev.findIndex(i => i.item._id === foundItem._id);
-          
-          if (existingIndex >= 0) {
-            const currentQuantity = prev[existingIndex].quantity;
-            if (currentQuantity >= availableStock) {
-              alert(`❌ Cannot add more. Only ${availableStock} pcs available for ${foundItem.itemName}`);
-              return prev;
-            }
-            
-            const updated = [...prev];
-            updated[existingIndex] = {
-              ...updated[existingIndex],
-              quantity: updated[existingIndex].quantity + 1
-            };
-            console.log(`📈 Incremented quantity for ${foundItem.itemName} to ${updated[existingIndex].quantity}`);
-            return updated;
-          } else {
-            if (availableStock <= 0) {
-              alert(`❌ No stock available for ${foundItem.itemName}`);
-              return prev;
-            }
-            
-            console.log(`➕ Added new item ${foundItem.itemName}`);
-            return [...prev, {
-              item: foundItem,
-              quantity: 1,
-              sku: foundItem.sku
-            }];
-          }
-        });
-      } else {
-        console.log(`❌ Item not found for SKU: "${scannedCode}"`);
-        alert(`Item with SKU "${scannedCode}" not found`);
-      }
-    } catch (error) {
-      console.error("Error processing bulk scan:", error);
-      alert("Error finding item. Please try again.");
+    if (bulkItemsLoading) {
+      alert("Items are still loading. Please wait.");
+      return false;
     }
+    const code = (scannedCode || "").toString().trim().toLowerCase();
+    if (!code) return false;
+    const foundItem =
+      bulkItems.find((item) => (item.sku || "").toString().toLowerCase() === code) ||
+      bulkItems.find((item) => (item.itemName || "").toString().toLowerCase() === code) ||
+      (() => {
+        const partial = bulkItems.filter((item) =>
+          (item.itemName || "").toLowerCase().includes(code) || (item.sku || "").toString().toLowerCase().includes(code)
+        );
+        return partial.length === 1 ? partial[0] : null;
+      })();
+    if (!foundItem) {
+      alert(`No single item matches "${scannedCode}". Pick it from the list instead.`);
+      return false;
+    }
+    addBulkItem(foundItem);
+    return true;
   };
 
   const handleBulkAddItems = () => {
@@ -1751,18 +1687,20 @@ const NewBillForm = ({ billId, isEditMode = false }) => {
     const filtered = tableRows.filter(row => row.item && row.item.trim() !== "");
     
     // Add scanned items to table
+    const baseId = Date.now();
     const newRows = bulkScannedItems.map((scanned, idx) => {
-      const newId = Math.max(...filtered.map(r => r.id), 0) + idx + 1;
+      const newId = baseId + idx;
       return {
         id: newId,
         item: scanned.item.itemName,
         itemData: scanned.item,
         itemDescription: "",
         category: "BR code",
-        sku: getNextUniqueProductCode(),
-        itemCode: scanned.item.itemCode || scanned.item.sku || "",
+        // Same as picking the item in a row: use the item's own SKU, else a new code
+        sku: scanned.item.sku || scanned.item.itemSku || getNextUniqueProductCode(),
+        itemCode: scanned.item.itemCode || scanned.item.designNo || "",
         hsnCode: scanned.item.hsnCode || "",
-        size: "",
+        size: scanned.item.size || "",
         quantity: scanned.quantity.toString(),
         rate: (scanned.item.costPrice || "0.00").toString(),
         sellingPrice: (scanned.item.sellingPrice || "0.00").toString(),
@@ -3335,6 +3273,8 @@ ${storeNameZpl}^FO81,21
                   itemType: "goods",
                   userWarehouse: targetWarehouse,
                   items: [],
+                  // Draft bill: keep the new group hidden until the bill is completed
+                  ...(status === "draft" ? { awaitingBill: true } : {}),
                 }),
               });
               if (createRes.ok) {
@@ -3477,6 +3417,7 @@ ${storeNameZpl}^FO81,21
               currentGroupItems[existingItemIdx] = targetItem;
             } else {
               // Append new individual item piece to group
+              itemEntry.isNew = true; // created by this bill
               const newItem = {
                 name: finalItemName,
                 itemName: finalItemName,
@@ -3490,6 +3431,8 @@ ${storeNameZpl}^FO81,21
                 returnable: itemEntry.row.returnable !== undefined ? Boolean(itemEntry.row.returnable) : false,
                 stock: 0,
                 isActive: true,
+                // Draft bill: hidden from the Items page until the bill is completed
+                ...(status === "draft" ? { awaitingBill: true } : {}),
                 image: itemEntry.row.image || "",
                 warehouseStocks: [{
                   warehouse: targetWarehouse,
@@ -3544,6 +3487,7 @@ ${storeNameZpl}^FO81,21
           processedItems.push({
             itemId: matchedItem?._id || matchedItem?.id || row.itemId || row.itemData?._id || null,
             itemGroupId: groupId,
+            createdByBill: Boolean(itemEntry.isNew),
             itemName: finalItemName,
             itemDescription: row.itemDescription || "",
             image: row.image || "",
@@ -3619,6 +3563,8 @@ ${storeNameZpl}^FO81,21
                 unit: "PCS",
                 taxRateIntra: row.tax || "",
                 trackInventory: true,
+                // Draft bill: hidden from the Items page until the bill is completed
+                ...(status === "draft" ? { awaitingBill: true } : {}),
                 image: row.image || "",
                 images: row.image ? [{ filename: "item-image.jpg", contentType: "image/jpeg", data: row.image }] : [],
                 warehouseStocks: [{
@@ -3638,6 +3584,7 @@ ${storeNameZpl}^FO81,21
             if (createItemRes.ok) {
               const standaloneItem = await createItemRes.json();
               itemId = standaloneItem._id || standaloneItem.id;
+              itemEntry.isNew = true; // created by this bill
             }
           }
         } catch (err) {
@@ -3649,6 +3596,7 @@ ${storeNameZpl}^FO81,21
         processedItems.push({
           itemId: itemId,
           itemGroupId: null,
+          createdByBill: Boolean(itemEntry.isNew),
           itemName: finalItemName,
           itemDescription: row.itemDescription || "",
           image: row.image || "",
@@ -3726,6 +3674,8 @@ ${storeNameZpl}^FO81,21
         userId: userId,
         locCode: locCode,
         status: status, // "draft" or "completed"
+        // Groups created for this bill (hidden with its new items while it's a draft)
+        createdGroupIds: Object.values(newGroupsMap).filter(Boolean),
       };
 
       // Save to MongoDB
@@ -4549,29 +4499,61 @@ ${storeNameZpl}^FO81,21
               </div>
 
               {/* Discount */}
-              <div className="flex items-center justify-between text-[13px] py-0.5">
-                <span className="font-medium text-[#212121]">Discount</span>
-                <div className="flex items-center gap-3">
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="text"
-                      value={discount.value}
-                      onChange={(e) => setDiscount({ ...discount, value: e.target.value })}
-                      placeholder="0"
-                      className="w-[82px] h-[38px] rounded-[10px] border border-[#E5E5E5] bg-white px-3 text-[13px] text-right text-[#212121] placeholder:text-[#A1A1AA] focus:border-[#F2572B] focus:outline-none"
-                    />
-                    <div className="w-[74px]">
-                      <AppSelect
-                        value={discount.type}
-                        onChange={(e) => setDiscount({ ...discount, type: e.target.value })}
-                      >
-                        <option value="%">%</option>
-                        <option value="₹">₹</option>
-                      </AppSelect>
+              <div className="space-y-2 py-0.5">
+                <div className="flex items-center justify-between gap-3 text-[13px]">
+                  <span className="font-medium text-[#212121] shrink-0">Discount</span>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className="flex h-[38px] rounded-[10px] border border-[#E5E5E5] bg-white overflow-hidden focus-within:border-[#F2572B]">
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={discount.value}
+                        onChange={(e) => {
+                          // numbers and one decimal point only
+                          const v = e.target.value.replace(/[^0-9.]/g, "").replace(/(\..*)\./g, "$1");
+                          setDiscount({ ...discount, value: v });
+                        }}
+                        onBlur={() => { if (discount.value === "" || discount.value === ".") setDiscount({ ...discount, value: "0" }); }}
+                        placeholder="0"
+                        aria-label="Discount value"
+                        className="w-[84px] h-full px-3 text-[13px] text-right text-[#212121] placeholder:text-[#A1A1AA] focus:outline-none bg-transparent"
+                      />
+                      <div className="flex border-l border-[#E5E5E5]" role="group" aria-label="Discount type">
+                        {["%", "₹"].map((t) => (
+                          <button
+                            key={t}
+                            type="button"
+                            onClick={() => setDiscount({ ...discount, type: t })}
+                            aria-pressed={discount.type === t}
+                            className={`w-[36px] h-full text-[13px] font-semibold transition-colors cursor-pointer ${
+                              discount.type === t ? "bg-[#F2572B] text-white" : "bg-white text-[#525252] hover:bg-[#FAFAFA]"
+                            }`}
+                          >
+                            {t}
+                          </button>
+                        ))}
+                      </div>
                     </div>
+                    <span className="min-w-[88px] text-right text-[13px] font-medium tabular-nums text-[#DC2626] whitespace-nowrap">
+                      {parseFloat(totals.discountAmount) > 0 ? `- ₹ ${totals.discountAmount}` : "₹ 0.00"}
+                    </span>
                   </div>
-                  <span className="text-[13px] text-[#7A7A7A] w-12 text-right tabular-nums">{totals.discountAmount}</span>
                 </div>
+                {discount.type === "%" && parseFloat(discount.value) > 100 && (
+                  <p className="text-[11px] text-[#DC2626] text-right">A discount can't be more than 100% — capped at the sub total.</p>
+                )}
+                {discount.type === "₹" && parseFloat(discount.value) > parseFloat(totals.subTotal || 0) && parseFloat(totals.subTotal || 0) > 0 && (
+                  <p className="text-[11px] text-[#DC2626] text-right">Discount is more than the sub total — capped at ₹ {totals.subTotal}.</p>
+                )}
+                <label className="flex items-center justify-end gap-2 text-[12px] text-[#525252] cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={applyDiscountAfterTax}
+                    onChange={(e) => setApplyDiscountAfterTax(e.target.checked)}
+                    className="w-3.5 h-3.5 accent-[#F2572B] cursor-pointer"
+                  />
+                  Apply discount after tax
+                </label>
               </div>
 
               {/* Total Tax Amount */}
@@ -5312,6 +5294,7 @@ ${storeNameZpl}^FO81,21
                     ref={bulkScanInputRef}
                     type="text"
                     value={bulkScanInput}
+                    onChange={(e) => { bulkScanBufferRef.current = e.target.value; setBulkScanInput(e.target.value); }}
                     onKeyDown={handleBulkScanKeyDown}
                     placeholder="Type to search or scan the barcode of the item"
                     className="w-full rounded-none border border-[#d7dcf5] bg-white px-4 py-2.5 text-sm text-[#1f2937] placeholder:text-[#9ca3af] focus:border-[#2563eb] focus:outline-none focus:ring-1 focus:ring-[#2563eb]"
@@ -5333,7 +5316,13 @@ ${storeNameZpl}^FO81,21
                       No items available
                     </div>
                   ) : (
-                    bulkItems.map((item) => {
+                    bulkItems
+                    .filter((item) => {
+                      const q = bulkScanInput.trim().toLowerCase();
+                      if (!q) return true;
+                      return (item.itemName || "").toLowerCase().includes(q) || (item.sku || "").toString().toLowerCase().includes(q);
+                    })
+                    .map((item) => {
                       let totalStock = 0;
                       
                       if (item.warehouseStocks && Array.isArray(item.warehouseStocks)) {
@@ -5369,13 +5358,14 @@ ${storeNameZpl}^FO81,21
                         }
                       }
                       
-                      const isOutOfStock = totalStock <= 0;
+                      // Shown for information only — buying is allowed whatever the stock
+                      const isOutOfStock = false;
                       const isSelected = bulkScannedItems.some(s => s.item._id === item._id);
                       
                       return (
                         <div
                           key={item._id}
-                          onClick={() => !isOutOfStock && processBulkScan(item.sku)}
+                          onClick={() => addBulkItem(item)}
                           className={`p-3 rounded-none border transition-all ${
                             isOutOfStock
                               ? "border-[#fee2e2] bg-[#fef2f2] cursor-not-allowed opacity-50"
@@ -5395,7 +5385,7 @@ ${storeNameZpl}^FO81,21
                             </div>
                             <div className="flex flex-col items-end shrink-0">
                               <div className={`text-xs ${isOutOfStock ? "text-[#dc2626]" : "text-[#64748b]"}`}>
-                                {isOutOfStock ? "No Stock" : "Stock"}
+                                {totalStock <= 0 ? "No Stock" : "Stock"}
                               </div>
                               <div className={`text-sm font-medium mt-0.5 ${isOutOfStock ? "text-[#dc2626]" : "text-[#10b981]"}`}>
                                 {totalStock.toFixed(0)} pcs
@@ -5790,6 +5780,11 @@ const Bills = () => {
   const [showBulkPaymentModal, setShowBulkPaymentModal] = useState(false);
   const [showLinkPOModal, setShowLinkPOModal] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const { stores: listStores } = useActiveStores();
+  const [emailModal, setEmailModal] = useState({ open: false, to: "", subject: "", message: "", sending: false, error: "" });
+  const [downloading, setDownloading] = useState(false);
+  const [statusSaving, setStatusSaving] = useState(null); // bill id whose status is being saved
+  const reloadBillsRef = useRef(null);
 
   useEffect(() => {
     if (isNewBill || isEditBill) return; // Don't fetch if we're on the new or edit bill page
@@ -5846,6 +5841,7 @@ const Bills = () => {
       }
     };
 
+    reloadBillsRef.current = fetchBills;
     fetchBills();
   }, [isNewBill, isEditBill, API_URL]);
 
@@ -6024,94 +6020,76 @@ const Bills = () => {
   };
 
   // Handle status update
+  // The status dropdown (AppSelect) passes a plain { target } object, not a DOM event,
+  // so calling event.stopPropagation() threw and the status was never saved.
   const handleStatusUpdate = async (billId, newStatus, event) => {
-    event.stopPropagation();
-    
+    event?.stopPropagation?.();
+
+    const statusMap = {
+      "DRAFT": "draft",
+      "OVERDUE": "overdue",
+      "UNPAID": "unpaid",
+      "COMPLETED": "completed",
+      "DUE_TODAY": "completed",
+      "COMPLETE": "completed"
+    };
+    const backendStatus = statusMap[newStatus] || "completed";
+
+    const userStr = localStorage.getItem("rootfinuser");
+    const user = userStr ? JSON.parse(userStr) : null;
+    const userId = user?.email || null;
+
+    const originalBill = bills.find(b => b._id === billId);
+    if (!originalBill) {
+      alert("Bill not found");
+      return;
+    }
+    if ((originalBill.status || "").toLowerCase() === backendStatus) return;
+
+    const goingToDraft = backendStatus === "draft";
+    const leavingDraft = (originalBill.status || "").toLowerCase() === "draft";
+    if (goingToDraft || leavingDraft) {
+      const ok = window.confirm(
+        goingToDraft
+          ? `Move bill ${originalBill.billNumber} back to Draft? Its stock and vendor payable will be reversed.`
+          : `Change bill ${originalBill.billNumber} to ${newStatus.toLowerCase()}? Its stock and vendor payable will be posted.`
+      );
+      if (!ok) return;
+    }
+
+    setStatusSaving(billId);
+    // Show the new status straight away; roll back if the save fails
+    setBills(prev => prev.map(b => (b._id === billId ? { ...b, status: backendStatus } : b)));
     try {
-      // Map display status to backend status
-      const statusMap = {
-        "DRAFT": "draft",
-        "OVERDUE": "overdue",
-        "UNPAID": "unpaid",
-        "COMPLETED": "completed",
-        "DUE_TODAY": "completed",
-        "COMPLETE": "completed"
-      };
-      
-      const backendStatus = statusMap[newStatus] || "completed";
-      
-      // Get user info
-      const userStr = localStorage.getItem("rootfinuser");
-      const user = userStr ? JSON.parse(userStr) : null;
-      const userId = user?.email || null;
-      
-      // Find the original bill data from bills array (not processedBills)
-      // bills array contains the original MongoDB data with all fields
-      const originalBill = bills.find(b => b._id === billId);
-      if (!originalBill) {
-        alert("Bill not found");
-        return;
-      }
-      
-      // Prepare update data - use original bill data to ensure all fields are present
-      const updateData = {
-        ...originalBill,
-        status: backendStatus,
-        userId: userId,
-        // Ensure critical fields are present and properly formatted
-        items: originalBill.items || [],
-        warehouse: originalBill.warehouse || originalBill.branch || "Warehouse",
-        sourceType: originalBill.sourceType || "direct",
-        finalTotal: parseFloat(originalBill.finalTotal) || 0,
-        vendorId: originalBill.vendorId || null,
-        locCode: originalBill.locCode || user?.locCode || "",
-      };
-      
-      console.log(`\n📋 Updating bill ${billId} status from "${originalBill.status || 'draft'}" to "${backendStatus}"`);
-      console.log(`Items count: ${updateData.items?.length || 0}`);
-      console.log(`Source type: ${updateData.sourceType}`);
-      console.log(`Warehouse: ${updateData.warehouse}`);
-      console.log(`Final Total: ${updateData.finalTotal}`);
-      if (updateData.items && updateData.items.length > 0) {
-        console.log(`Item details:`, updateData.items.map(item => ({
-          name: item.itemName,
-          qty: parseFloat(item.quantity) || 0,
-          itemId: item.itemId,
-          itemGroupId: item.itemGroupId
-        })));
-      }
-      
-      // Update bill status
       const response = await fetch(`${API_URL}/api/purchase/bills/${billId}`, {
         method: "PUT",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify(updateData),
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...originalBill,
+          status: backendStatus,
+          userId: userId || originalBill.userId,
+          items: originalBill.items || [],
+          warehouse: originalBill.warehouse || originalBill.branch || "Warehouse",
+          sourceType: originalBill.sourceType || "direct",
+          finalTotal: parseFloat(originalBill.finalTotal) || 0,
+          vendorId: originalBill.vendorId || null,
+          locCode: originalBill.locCode || user?.locCode || "",
+        }),
       });
-      
       if (!response.ok) {
-        throw new Error("Failed to update bill status");
+        const err = await response.json().catch(() => ({}));
+        throw new Error(err.message || "Failed to update bill status");
       }
-      
-      // Refresh bills list
-      const fetchBills = async () => {
-        try {
-          const userPower = user?.power || "";
-          const billsResponse = await fetch(`${API_URL}/api/purchase/bills?userId=${encodeURIComponent(userId)}${userPower ? `&userPower=${encodeURIComponent(userPower)}` : ""}`);
-          if (billsResponse.ok) {
-            const data = await billsResponse.json();
-            setBills(Array.isArray(data) ? data : []);
-          }
-        } catch (error) {
-          console.error("Error refreshing bills:", error);
-        }
-      };
-      
-      await fetchBills();
+      const saved = await response.json().catch(() => null);
+      if (saved?._id) setBills(prev => prev.map(b => (b._id === billId ? saved : b)));
+      // Reload with the same filters the page uses
+      if (reloadBillsRef.current) await reloadBillsRef.current();
     } catch (error) {
       console.error("Error updating bill status:", error);
-      alert("Failed to update bill status. Please try again.");
+      setBills(prev => prev.map(b => (b._id === billId ? originalBill : b)));
+      alert(`Failed to update bill status: ${error.message}`);
+    } finally {
+      setStatusSaving(null);
     }
   };
 
@@ -6120,39 +6098,83 @@ const Bills = () => {
     return bills.filter(bill => selectedBills.has(bill._id));
   };
 
-  // Handle Email Bills
+  // Handle Email Bills — opens the email dialog
   const handleEmailBills = () => {
     const selected = getSelectedBillsData();
     if (selected.length === 0) {
       alert("Please select at least one bill");
       return;
     }
-    // TODO: Implement email functionality
-    alert(`Email functionality for ${selected.length} bill(s) - To be implemented`);
+    setEmailModal({
+      open: true,
+      to: "",
+      subject: selected.length === 1 ? `Bill ${selected[0].billNumber}` : `${selected.length} Bills`,
+      message: "",
+      sending: false,
+      error: "",
+    });
+  };
+
+  const handleSendEmail = async () => {
+    const selected = getSelectedBillsData();
+    if (!emailModal.to.trim()) {
+      setEmailModal(m => ({ ...m, error: "Enter at least one recipient email." }));
+      return;
+    }
+    setEmailModal(m => ({ ...m, sending: true, error: "" }));
+    try {
+      const response = await fetch(`${API_URL}/api/purchase/bills/email`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          billIds: selected.map(b => b._id),
+          to: emailModal.to,
+          subject: emailModal.subject,
+          message: emailModal.message,
+        }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.message || "Failed to send email");
+      setEmailModal({ open: false, to: "", subject: "", message: "", sending: false, error: "" });
+      alert(data.message || "Email sent.");
+    } catch (error) {
+      setEmailModal(m => ({ ...m, sending: false, error: error.message }));
+    }
   };
 
   // Handle Print Bills
+  // One bill: go to its page, which opens the print dialog (?print=true).
+  // Several: one print window with every bill on its own page (opening a tab per bill
+  // was blocked by the browser after the first one).
   const handlePrintBills = () => {
     const selected = getSelectedBillsData();
     if (selected.length === 0) {
       alert("Please select at least one bill");
       return;
     }
-    // Open each bill in a new window for printing
-    selected.forEach(bill => {
-      window.open(`/purchase/bills/${bill._id}?print=true`, '_blank');
-    });
+    if (selected.length === 1) {
+      navigate(`/purchase/bills/${selected[0]._id}?print=true`);
+      return;
+    }
+    printBills(selected, listStores);
   };
 
-  // Handle Download Bills
-  const handleDownloadBills = () => {
+  // Handle Download Bills — saves a PDF (one bill per page)
+  const handleDownloadBills = async () => {
     const selected = getSelectedBillsData();
     if (selected.length === 0) {
       alert("Please select at least one bill");
       return;
     }
-    // TODO: Implement download functionality (PDF/CSV)
-    alert(`Download functionality for ${selected.length} bill(s) - To be implemented`);
+    setDownloading(true);
+    try {
+      await downloadBillsPdf(selected, listStores);
+    } catch (error) {
+      console.error("Error downloading bills:", error);
+      alert(`Failed to download: ${error.message}`);
+    } finally {
+      setDownloading(false);
+    }
   };
 
   // Handle Mark as Received
@@ -6495,10 +6517,11 @@ const Bills = () => {
                 <button
                   type="button"
                   onClick={() => handleDownloadBills()}
+                  disabled={downloading}
                   className="inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium text-[#212121] bg-[#F4F4F5] hover:bg-[#E5E5E5] rounded-[8px] transition-colors cursor-pointer"
                 >
-                  <Download size={13} />
-                  Download
+                  {downloading ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
+                  {downloading ? "Preparing…" : "Download"}
                 </button>
                 <button
                   type="button"
@@ -6658,6 +6681,7 @@ const Bills = () => {
                         >
                           <AppSelect
                             value={bill.status}
+                            disabled={statusSaving === bill._id}
                             onChange={(e) => handleStatusUpdate(bill._id, e.target.value, e)}
                             className={`rounded-full border-0 px-2.5 py-0.5 text-xs font-semibold focus:outline-none focus:ring-1 focus:ring-offset-1 transition-colors cursor-pointer ${
                               bill.status === "DRAFT"
@@ -6877,6 +6901,68 @@ const Bills = () => {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Email Bills Modal */}
+      {emailModal.open && createPortal(
+        <div className="fixed inset-0 z-[9999] flex items-center justify-center bg-black/40 px-4" onClick={() => !emailModal.sending && setEmailModal(m => ({ ...m, open: false }))}>
+          <div className="w-full max-w-lg bg-white rounded-[16px] shadow-2xl border border-[#E5E5E5]" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between px-6 py-4 border-b border-[#E5E5E5]">
+              <h2 className="text-[16px] font-semibold text-[#212121]">
+                Email {selectedBills.size === 1 ? "bill" : `${selectedBills.size} bills`}
+              </h2>
+              <button type="button" onClick={() => setEmailModal(m => ({ ...m, open: false }))} disabled={emailModal.sending} className="p-1.5 rounded-md hover:bg-[#F4F4F5] cursor-pointer">
+                <X size={18} className="text-[#525252]" />
+              </button>
+            </div>
+            <div className="px-6 py-5 space-y-4">
+              <div>
+                <label className="rf-field-label">To <span className="text-[#EF4444]">*</span></label>
+                <input
+                  type="text"
+                  value={emailModal.to}
+                  onChange={(e) => setEmailModal(m => ({ ...m, to: e.target.value, error: "" }))}
+                  placeholder="vendor@example.com, accounts@example.com"
+                  className="rf-input w-full"
+                  autoFocus
+                />
+                <p className="mt-1 text-[11px] text-[#7A7A7A]">Separate several addresses with commas.</p>
+              </div>
+              <div>
+                <label className="rf-field-label">Subject</label>
+                <input
+                  type="text"
+                  value={emailModal.subject}
+                  onChange={(e) => setEmailModal(m => ({ ...m, subject: e.target.value }))}
+                  className="rf-input w-full"
+                />
+              </div>
+              <div>
+                <label className="rf-field-label">Message</label>
+                <textarea
+                  rows={4}
+                  value={emailModal.message}
+                  onChange={(e) => setEmailModal(m => ({ ...m, message: e.target.value }))}
+                  placeholder="Optional note to include above the bill details"
+                  className="rf-input w-full !h-auto py-2"
+                />
+              </div>
+              {emailModal.error && (
+                <p className="text-[12px] text-[#DC2626] bg-[#FEF2F2] border border-[#FECACA] rounded-[8px] px-3 py-2">{emailModal.error}</p>
+              )}
+            </div>
+            <div className="flex justify-end gap-2 px-6 py-4 border-t border-[#E5E5E5]">
+              <button type="button" onClick={() => setEmailModal(m => ({ ...m, open: false }))} disabled={emailModal.sending} className="rf-btn-cancel h-[38px] !px-4 cursor-pointer">
+                Cancel
+              </button>
+              <button type="button" onClick={handleSendEmail} disabled={emailModal.sending} className="rf-btn-primary h-[38px] !px-5 cursor-pointer">
+                {emailModal.sending ? <Loader2 size={14} className="animate-spin" /> : <Mail size={14} />}
+                <span>{emailModal.sending ? "Sending…" : "Send"}</span>
+              </button>
+            </div>
+          </div>
+        </div>,
+        document.body
       )}
 
       {/* Delete Confirmation Modal */}

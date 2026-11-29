@@ -215,6 +215,9 @@ export const CreatePayment = async (req, res) => {
       entryType: String(entryType || "").trim(),
       remark,
       amount: expenseValue(amount),
+      // The bill value of an income/expense entry is its amount; it is stored so that
+      // editing the entry later never changes it
+      billValue: Number(expenseValue(amount)) || 0,
       quantity,
       cash: expenseValue(cash),
       rbl: expenseValue(rbl || 0),

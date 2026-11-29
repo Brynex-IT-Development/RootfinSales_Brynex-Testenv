@@ -20,7 +20,7 @@ import Head from "../components/Head";
 import baseUrl from "../api/api";
 import { mapLocNameToWarehouse } from "../utils/warehouseMapping";
 import useSidebar from "../hooks/useSidebar";
-import { isWarehouseStore, getUserStoreName } from "../utils/storeService";
+import { isWarehouseStore, getUserStoreName, getStoreGstin, useActiveStores } from "../utils/storeService";
 import { isAdminOrSuperAdmin } from "../utils/roleUtils";
 
 const TransferOrderView = () => {
@@ -73,6 +73,7 @@ const TransferOrderView = () => {
   };
   
   const [transferOrder, setTransferOrder] = useState(null);
+  const { stores: activeStores } = useActiveStores();
   const [loading, setLoading] = useState(true);
   const [showPdfView, setShowPdfView] = useState(true);
   const [receiving, setReceiving] = useState(false);
@@ -1169,6 +1170,10 @@ const TransferOrderView = () => {
   const totalQuantity = transferOrder.items?.reduce((sum, item) => sum + (parseFloat(item.quantity) || 0), 0) || 0;
   const statusLabel = transferOrder.status === "transferred" ? "Transferred" : transferOrder.status === "in_transit" ? "In Transit" : "Draft";
   
+  // GSTIN of each store (from Manage Stores); blank when none is set
+  const sourceGstin = (sourceStoreInfo?.gst || "").toString().trim() || getStoreGstin(activeStores, transferOrder?.sourceWarehouse);
+  const destGstin = (destStoreInfo?.gst || "").toString().trim() || getStoreGstin(activeStores, transferOrder?.destinationWarehouse);
+
   return (
     <div className="min-h-screen bg-[#FAFAFA] text-[#212121]">
       <Header title="Transfer Order Details" />
@@ -1333,8 +1338,8 @@ const TransferOrderView = () => {
                       <div className="text-[#6b7280]">India</div>
                     </>
                   )}
-                  {sourceStoreInfo?.gst && (
-                    <div className="text-[#6b7280] mt-2">GSTIN {sourceStoreInfo.gst}</div>
+                  {sourceGstin && (
+                    <div className="text-[#6b7280] mt-2">GSTIN {sourceGstin}</div>
                   )}
                   {sourceStoreInfo?.phone && (
                     <div className="text-[#6b7280]">{sourceStoreInfo.phone}</div>
@@ -1356,8 +1361,8 @@ const TransferOrderView = () => {
                       <div className="text-[#6b7280]">India</div>
                     </>
                   )}
-                  {destStoreInfo?.gst && (
-                    <div className="text-[#6b7280] mt-2">GSTIN {destStoreInfo.gst}</div>
+                  {destGstin && (
+                    <div className="text-[#6b7280] mt-2">GSTIN {destGstin}</div>
                   )}
                   {destStoreInfo?.phone && (
                     <div className="text-[#6b7280]">{destStoreInfo.phone}</div>

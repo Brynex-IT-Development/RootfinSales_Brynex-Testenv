@@ -59,6 +59,11 @@ const ShoeItemSchema = new mongoose.Schema(
     type: Boolean,
     default: true,
   },
+  // Created by a purchase bill that is still a draft: hidden from item lists until
+  // the bill is completed (cleared then).
+  awaitingBill: {
+    type: Boolean,
+  },
     taxPreference: {
       type: String,
       enum: ["taxable", "non-taxable"],

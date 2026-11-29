@@ -148,3 +148,69 @@ export const sendTestEmail = async (recipientEmail) => {
     throw error;
   }
 };
+
+/** True when the email account (EMAIL_USER / EMAIL_PASSWORD in .env) is set up. */
+export const isEmailConfigured = () => Boolean(process.env.EMAIL_USER && process.env.EMAIL_PASSWORD);
+
+const escHtml = (v) =>
+  String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const inr = (v) => `₹${(parseFloat(v) || 0).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const ddmmyyyy = (d) => {
+  if (!d) return "-";
+  const x = new Date(d);
+  return isNaN(x.getTime()) ? "-" : `${String(x.getDate()).padStart(2, "0")}/${String(x.getMonth() + 1).padStart(2, "0")}/${x.getFullYear()}`;
+};
+
+const billEmailSection = (bill) => {
+  const items = (bill.items || [])
+    .map(
+      (it, i) => `<tr>
+        <td style="padding:6px;border:1px solid #ddd">${i + 1}</td>
+        <td style="padding:6px;border:1px solid #ddd">${escHtml(it.itemName)}${it.itemSku || it.sku ? `<br><span style="color:#666;font-size:11px">SKU: ${escHtml(it.itemSku || it.sku)}</span>` : ""}</td>
+        <td style="padding:6px;border:1px solid #ddd;text-align:right">${parseFloat(it.quantity) || 0}</td>
+        <td style="padding:6px;border:1px solid #ddd;text-align:right">${inr(it.rate)}</td>
+        <td style="padding:6px;border:1px solid #ddd;text-align:right">${inr(it.lineTotal || it.amount)}</td>
+      </tr>`
+    )
+    .join("");
+  return `
+  <div style="border:1px solid #e0e0e0;border-radius:6px;padding:16px;margin:16px 0">
+    <h2 style="margin:0 0 6px;font-size:18px">Bill ${escHtml(bill.billNumber)}</h2>
+    <p style="margin:0 0 12px;color:#555">
+      Vendor: <b>${escHtml(bill.vendorName)}</b> &nbsp;·&nbsp; Bill date: ${ddmmyyyy(bill.billDate)} &nbsp;·&nbsp; Due: ${ddmmyyyy(bill.dueDate)}
+      ${bill.orderNumber ? `&nbsp;·&nbsp; Order: ${escHtml(bill.orderNumber)}` : ""}
+    </p>
+    <table style="width:100%;border-collapse:collapse;font-size:13px">
+      <thead><tr style="background:#f5f5f5">
+        <th style="padding:6px;border:1px solid #ddd;text-align:left">#</th>
+        <th style="padding:6px;border:1px solid #ddd;text-align:left">Item</th>
+        <th style="padding:6px;border:1px solid #ddd;text-align:right">Qty</th>
+        <th style="padding:6px;border:1px solid #ddd;text-align:right">Rate</th>
+        <th style="padding:6px;border:1px solid #ddd;text-align:right">Amount</th>
+      </tr></thead>
+      <tbody>${items || `<tr><td colspan="5" style="padding:8px;text-align:center;color:#888">No items</td></tr>`}</tbody>
+    </table>
+    <p style="text-align:right;margin:10px 0 0;font-size:15px"><b>Total: ${inr(bill.finalTotal)}</b></p>
+  </div>`;
+};
+
+/**
+ * Email one or more purchase bills. The email body is built here from the saved bills,
+ * so the endpoint can't be used to send arbitrary content.
+ */
+export const sendBillsEmail = async ({ to, subject, message, bills }) => {
+  if (!isEmailConfigured()) throw new Error("EMAIL_NOT_CONFIGURED");
+  const html = `
+    <div style="font-family:Arial,sans-serif;max-width:720px;margin:0 auto;color:#111">
+      ${message ? `<p style="white-space:pre-wrap">${escHtml(message)}</p>` : ""}
+      ${bills.map(billEmailSection).join("")}
+    </div>`;
+  const info = await transporter.sendMail({
+    from: process.env.EMAIL_USER,
+    to: to.join(", "),
+    subject,
+    html,
+  });
+  console.log(`✅ Bill email sent to ${to.length} recipient(s). Message ID: ${info.messageId}`);
+  return info.messageId;
+};

@@ -1,11 +1,12 @@
 import { useState, useEffect, useRef } from "react";
-import { useParams, Link, useNavigate } from "react-router-dom";
-import { X, Edit, Check, ChevronRight, Download, Trash2 } from "lucide-react";
+import { useParams, Link, useNavigate, useSearchParams } from "react-router-dom";
+import { X, Edit, Check, ChevronRight, Download, Trash2, Printer, Loader2 } from "lucide-react";
 import baseUrl from "../api/api";
 import AttachmentDisplay from "../components/AttachmentDisplay";
 import useSidebar from "../hooks/useSidebar";
 import RootfinConfirmModal from "../components/RootfinModal";
-import { findStore } from "../utils/storeService";
+import { findStore, getStoreGstin, useActiveStores } from "../utils/storeService";
+import { printBills, downloadBillsPdf } from "../utils/billDocument";
 
 const formatCurrency = (value) => {
   return new Intl.NumberFormat("en-IN", {
@@ -38,6 +39,7 @@ const BillDetail = () => {
   const printRef = useRef(null);
 
   const [bill, setBill] = useState(null);
+  const { stores: activeStores } = useActiveStores();
   const [vendor, setVendor] = useState(null);
   const [bills, setBills] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -45,6 +47,9 @@ const BillDetail = () => {
   const [deleteConfirm, setDeleteConfirm] = useState({ show: false, step: 1 });
   const [deleting, setDeleting] = useState(false);
   const [changingStatus, setChangingStatus] = useState(false);
+  const [downloadingPdf, setDownloadingPdf] = useState(false);
+  const [searchParams, setSearchParams] = useSearchParams();
+  const autoPrintDoneRef = useRef(false);
 
   // Handle Delete Bill
   const handleDeleteClick = () => {
@@ -124,109 +129,36 @@ const BillDetail = () => {
     }
   };
 
-  // Handle Download PDF
-  const handleDownloadPDF = () => {
-    if (!printRef.current || !bill) return;
+  // Print this bill (same layout as printing from the Bills list)
+  const handlePrint = () => {
+    if (!bill) return;
+    printBills([bill], activeStores);
+  };
 
+  // Download this bill as a PDF file (the old "PDF" button only opened the print dialog)
+  const handleDownloadPDF = async () => {
+    if (!bill) return;
+    setDownloadingPdf(true);
     try {
-      const printContent = printRef.current.innerHTML;
-      
-      // Create a new window for printing
-      const printWindow = window.open("", "_blank");
-      
-      if (!printWindow) {
-        alert("Please allow popups for this site to download PDF");
-        return;
-      }
-
-      // Write the HTML content
-      printWindow.document.open();
-      printWindow.document.write(`
-        <!DOCTYPE html>
-        <html>
-          <head>
-            <title>Bill ${bill.billNumber || ""}</title>
-            <meta charset="utf-8">
-            <style>
-              @page { 
-                margin: 10mm; 
-                size: A4;
-              }
-              * {
-                margin: 0;
-                padding: 0;
-                box-sizing: border-box;
-              }
-              body { 
-                font-family: Arial, sans-serif; 
-                margin: 0;
-                padding: 20px;
-                background: white;
-              }
-              .bill-container {
-                max-width: 800px;
-                margin: 0 auto;
-                background: white;
-              }
-              table { 
-                width: 100%; 
-                border-collapse: collapse; 
-                margin: 20px 0;
-              }
-              th, td { 
-                border: 1px solid #ddd; 
-                padding: 8px; 
-                text-align: left; 
-              }
-              th {
-                background-color: #f5f5f5;
-                font-weight: bold;
-              }
-              .text-right { text-align: right; }
-              .text-center { text-align: center; }
-              .summary { 
-                margin-top: 20px; 
-                border-top: 2px solid #ddd; 
-                padding-top: 10px; 
-              }
-              .summary-row {
-                display: flex;
-                justify-content: space-between;
-                margin: 5px 0;
-              }
-              @media print {
-                body { 
-                  margin: 0; 
-                  padding: 10px; 
-                }
-                @page {
-                  margin: 10mm;
-                }
-              }
-            </style>
-          </head>
-          <body>
-            <div class="bill-container">
-              ${printContent}
-            </div>
-            <script>
-              // Auto-trigger print dialog when page loads
-              window.onload = function() {
-                setTimeout(function() {
-                  window.print();
-                }, 500);
-              };
-            </script>
-          </body>
-        </html>
-      `);
-      printWindow.document.close();
-      
+      await downloadBillsPdf([bill], activeStores);
     } catch (error) {
       console.error("Error generating PDF:", error);
-      alert("Failed to generate PDF. Please try the Print option instead.");
+      alert("Failed to generate the PDF. Please try Print instead.");
+    } finally {
+      setDownloadingPdf(false);
     }
   };
+
+  // Opened from the Bills list "Print" button (?print=true): print once the bill has loaded
+  useEffect(() => {
+    if (!bill || autoPrintDoneRef.current || searchParams.get("print") !== "true") return;
+    autoPrintDoneRef.current = true;
+    const next = new URLSearchParams(searchParams);
+    next.delete("print");
+    setSearchParams(next, { replace: true });
+    handlePrint();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bill, searchParams]);
 
   useEffect(() => {
     let isMounted = true;
@@ -373,7 +305,7 @@ const BillDetail = () => {
   const docStore = findStore(bill?.warehouse) || findStore(bill?.branch) || null;
   const companyName = docStore?.locName || bill?.warehouse || bill?.branch || "";
   const companyAddress = docStore?.address || "";
-  const companyGSTIN = docStore?.gst || "";
+  const companyGSTIN = getStoreGstin(activeStores, bill?.locCode, bill?.warehouse, bill?.branch);
   const companyEmail = docStore?.email || "";
   const companyCountry = "India";
 
@@ -435,11 +367,21 @@ const BillDetail = () => {
           </button>
           
           <button 
+            onClick={handlePrint}
+            className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-semibold text-slate-700 bg-white hover:bg-slate-50 active:bg-slate-100 border border-slate-200 rounded-lg shadow-xs hover:shadow-sm transition-all cursor-pointer"
+            title="Print Bill"
+          >
+            <Printer size={13} className="text-slate-500 shrink-0" />
+            <span>Print</span>
+          </button>
+
+          <button 
             onClick={handleDownloadPDF}
-            className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-semibold text-indigo-700 bg-indigo-50/70 hover:bg-indigo-100/80 active:bg-indigo-100 border border-indigo-200/80 rounded-lg shadow-xs hover:shadow-sm transition-all cursor-pointer"
+            disabled={downloadingPdf}
+            className="flex-1 inline-flex items-center justify-center gap-1.5 px-2.5 py-2 text-xs font-semibold text-indigo-700 bg-indigo-50/70 hover:bg-indigo-100/80 active:bg-indigo-100 border border-indigo-200/80 rounded-lg shadow-xs hover:shadow-sm transition-all cursor-pointer disabled:opacity-60"
             title="Download PDF"
           >
-            <Download size={13} className="text-indigo-600 shrink-0" />
+            {downloadingPdf ? <Loader2 size={13} className="animate-spin shrink-0" /> : <Download size={13} className="text-indigo-600 shrink-0" />}
             <span className="whitespace-nowrap">PDF</span>
           </button>
 

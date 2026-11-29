@@ -4,7 +4,7 @@ import { ArrowLeft, Edit, Printer, ChevronDown, MoreVertical } from "lucide-reac
 import Header from "../components/Header";
 import baseUrl from "../api/api";
 import useSidebar from "../hooks/useSidebar";
-import { findStore } from "../utils/storeService";
+import { findStore, getStoreGstin, useActiveStores } from "../utils/storeService";
 
 const InventoryAdjustmentDetail = () => {
   const isSidebarOpen = useSidebar();
@@ -13,6 +13,7 @@ const InventoryAdjustmentDetail = () => {
   const API_URL = baseUrl?.baseUrl?.replace(/\/$/, "") || "http://localhost:7000";
   
   const [adjustment, setAdjustment] = useState(null);
+  const { stores: activeStores } = useActiveStores();
   const [loading, setLoading] = useState(true);
   const [showPdfView, setShowPdfView] = useState(true);
   
@@ -64,7 +65,7 @@ const InventoryAdjustmentDetail = () => {
   const companyName = docStore?.locName || adjustment?.warehouse || adjustment?.branch || "";
   const companyAddress = docStore?.address || "";
   const companyCountry = "India";
-  const companyGSTIN = docStore?.gst || "";
+  const companyGSTIN = getStoreGstin(activeStores, adjustment?.locCode, adjustment?.warehouse, adjustment?.branch);
   const companyPhone = docStore?.phone || "";
   const companyEmail = docStore?.email || "";
   

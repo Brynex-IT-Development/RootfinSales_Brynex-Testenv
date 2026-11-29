@@ -614,25 +614,36 @@ const ShoeSalesItemGroupCreate = () => {
     }
   }, [createAttributes, itemRows]);
 
+  // MRP follows the selling price until the user types a different MRP:
+  // it is updated when it's empty, "0", or still equal to the old selling price.
+  const mrpFollowsSellingPrice = (row) => {
+    const mrp = (row.mrp ?? "").toString().trim();
+    const sp = (row.sellingPrice ?? "").toString().trim();
+    return !mrp || mrp === "0" || mrp === sp;
+  };
+  const withSellingPrice = (row, value) => ({
+    ...row,
+    sellingPrice: value,
+    ...(mrpFollowsSellingPrice(row) ? { mrp: value } : {}),
+  });
+
   const handleCopyToAll = (field) => {
     if (createAttributes) {
       // For generated items
       if (generatedItems.length === 0) return;
       const firstValue = generatedItems[0][field] || "";
-      const updated = generatedItems.map((item) => ({
-        ...item,
-        [field]: firstValue,
-      }));
+      const updated = generatedItems.map((item) =>
+        field === "sellingPrice" ? withSellingPrice(item, firstValue) : { ...item, [field]: firstValue }
+      );
       setGeneratedItems(updated);
       previousGeneratedItemsRef.current = updated;
     } else {
       // For manual items
       if (itemRows.length === 0) return;
       const firstValue = itemRows[0][field] || "";
-      const updated = itemRows.map((item) => ({
-        ...item,
-        [field]: firstValue,
-      }));
+      const updated = itemRows.map((item) =>
+        field === "sellingPrice" ? withSellingPrice(item, firstValue) : { ...item, [field]: firstValue }
+      );
       setItemRows(updated);
     }
   };
@@ -720,8 +731,31 @@ const ShoeSalesItemGroupCreate = () => {
       // Get items (either generated or manual)
       const items = createAttributes ? generatedItems : itemRows;
       
-      // Filter out items without names (required field)
-      const validItems = items.filter(item => item && item.name && item.name.trim() !== "");
+      // Rows the user filled in (size, SKU, prices, attributes) but left the Name blank
+      // used to be silently dropped, so the group saved without those items.
+      // Give them a name from the group name + attributes/size instead.
+      const rowHasContent = (item) =>
+        item && (
+          (item.name || "").trim() ||
+          (item.sku || "").toString().trim() ||
+          (item.size || "").toString().trim() ||
+          parseFloat(item.sellingPrice) > 0 ||
+          parseFloat(item.costPrice) > 0 ||
+          parseFloat(item.mrp) > 0 ||
+          (Array.isArray(item.attributeCombination) && item.attributeCombination.some(Boolean))
+        );
+      const validItems = items.filter(rowHasContent).map((item) => {
+        if ((item.name || "").trim()) return item;
+        const suffix =
+          (Array.isArray(item.attributeCombination) && item.attributeCombination.filter(Boolean).join("/")) ||
+          (item.size || "").toString().trim();
+        return { ...item, name: suffix ? `${itemGroupName.trim()} - ${suffix}` : itemGroupName.trim() };
+      });
+
+      if (items.length > 0 && validItems.length === 0) {
+        alert("Please fill in at least one item (name, size, SKU or price) before saving.");
+        return;
+      }
       
       // Check for duplicate SKUs within the items being saved
       const skuMap = new Map();
@@ -1485,10 +1519,7 @@ const ShoeSalesItemGroupCreate = () => {
                               value={item.sellingPrice}
                               onChange={(e) => {
                                 const updated = [...itemRows];
-                                updated[idx].sellingPrice = e.target.value;
-                                if (!updated[idx].mrp || updated[idx].mrp === "0") {
-                                  updated[idx].mrp = e.target.value;
-                                }
+                                updated[idx] = withSellingPrice(updated[idx], e.target.value);
                                 setItemRows(updated);
                               }}
                               placeholder="0.00"
@@ -1686,10 +1717,7 @@ const ShoeSalesItemGroupCreate = () => {
                             value={item.sellingPrice}
                             onChange={(e) => {
                               const updated = [...generatedItems];
-                              updated[idx].sellingPrice = e.target.value;
-                              if (!updated[idx].mrp || updated[idx].mrp === "0") {
-                                updated[idx].mrp = e.target.value;
-                              }
+                              updated[idx] = withSellingPrice(updated[idx], e.target.value);
                               setGeneratedItems(updated);
                             }}
                             placeholder="0.00"

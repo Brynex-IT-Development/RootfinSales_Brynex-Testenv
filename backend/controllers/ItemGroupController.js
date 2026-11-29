@@ -330,7 +330,8 @@ export const getItemGroups = async (req, res) => {
     const isViewingSpecificStore = Boolean(targetStoreWarehouse && targetStoreWarehouse !== "Warehouse" && req.query.all !== "true" && req.query.isAdmin !== "true" && req.query.includeEmpty !== "true");
     
     // Fetch ALL groups from database
-    const query = {};
+    // Groups created by a purchase bill that is still a draft stay hidden until it's completed
+    const query = { awaitingBill: { $ne: true } };
     let groups = await ItemGroup.find(query).sort({ createdAt: -1 });
     
     console.log(`Fetched ${groups.length} total groups from database`);
@@ -365,7 +366,8 @@ export const getItemGroups = async (req, res) => {
     // Transform data to match frontend format
     const formattedGroups = paginatedGroups.map(group => {
       const groupObj = group.toObject();
-      const itemsArray = Array.isArray(groupObj.items) ? groupObj.items : [];
+      // Leave out items added by a draft bill (shown once the bill is completed)
+      const itemsArray = (Array.isArray(groupObj.items) ? groupObj.items : []).filter((it) => !it.awaitingBill);
       
       let relevantItems = itemsArray;
       if (isViewingSpecificStore && targetStoreWarehouse) {
@@ -675,6 +677,12 @@ export const updateItemGroup = async (req, res) => {
           const newItemId = (item._id?.toString() || item.id || "").toString();
           return oldItemId === newItemId;
         });
+
+        // Keep "waiting for its draft bill" unless the update says otherwise
+        // (pages that rebuild the items list may leave the flag out)
+        if (item.awaitingBill === undefined && existingItem?.awaitingBill) {
+          item.awaitingBill = true;
+        }
 
         // If warehouseStocks is not provided in the update, preserve from existing item
         if (!item.warehouseStocks || !Array.isArray(item.warehouseStocks) || item.warehouseStocks.length === 0) {
@@ -1335,6 +1343,9 @@ export const addItemsToGroup = async (req, res) => {
     const targetWarehouse = userWarehouse || "Warehouse";
     const convertedItems = [];
     const standaloneIdsToDelete = [];
+    // Items moved out of another group: { groupDoc, itemIds[] } so they can be removed there
+    const movedFromGroups = new Map();
+    let alreadyInTarget = 0;
 
     // 1. Process item IDs
     if (itemIds.length > 0) {
@@ -1382,12 +1393,22 @@ export const addItemsToGroup = async (req, res) => {
         // Check if item is already inside another group
         const groupContainingItem = await ItemGroup.findOne({ "items._id": id });
         if (groupContainingItem) {
+          // Already in the target group — nothing to move
+          if (option !== "new" && String(groupContainingItem._id) === String(groupId)) { alreadyInTarget++; continue; }
           const foundItem = groupContainingItem.items.id(id);
           if (foundItem) {
             convertedItems.push(foundItem.toObject());
+            // Remember to take it out of its old group, otherwise it ends up in both
+            const key = String(groupContainingItem._id);
+            if (!movedFromGroups.has(key)) movedFromGroups.set(key, { group: groupContainingItem, ids: [] });
+            movedFromGroups.get(key).ids.push(String(id));
           }
         }
       }
+    }
+
+    if (convertedItems.length === 0 && alreadyInTarget > 0) {
+      return res.status(400).json({ message: "The selected items are already in this group." });
     }
 
     // 2. Fallback to passed item objects if DB lookup didn't find them
@@ -1459,6 +1480,12 @@ export const addItemsToGroup = async (req, res) => {
 
       existingGroup.items = currentItems;
       resultGroup = await existingGroup.save();
+    }
+
+    // Remove moved items from the groups they came from
+    for (const { group, ids } of movedFromGroups.values()) {
+      group.items = (group.items || []).filter((it) => !ids.includes(String(it._id)));
+      await group.save();
     }
 
     // Clean up converted standalone items

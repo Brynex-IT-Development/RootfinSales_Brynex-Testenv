@@ -225,7 +225,8 @@ const ShoeSalesItemGroupDetail = () => {
 
   // Get items from the item group (saved items from database) - filter out inactive items
   const allItems = itemGroup.items && Array.isArray(itemGroup.items) ? itemGroup.items : [];
-  const items = allItems.filter(item => item.isActive !== false);
+  // Hide inactive items and items added by a purchase bill that is still a draft
+  const items = allItems.filter(item => item.isActive !== false && !item.awaitingBill);
 
   // Calculate stock totals from items - sum of all item stocks
   // Example: If 9 items each have 10 stock, total = 90

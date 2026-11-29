@@ -174,21 +174,40 @@ export const editTransaction = async (req, res) => {
     const rowType = (originalTransaction.type || "").toLowerCase();
     const isRentOut = rowType === "rentout";
     const isRefund = rowType === "return" || rowType === "cancel";
+    // Expenses are money going out: always stored negative, even if typed as a positive number
+    const isExpense = rowType === "expense";
+    const neg = (v) => { const n = Number(v) || 0; return n === 0 ? 0 : -Math.abs(n); };
+
+    const payCash = isExpense ? neg(cash) : Number(cash) || 0;
+    const payRbl = isExpense ? neg(rbl) : Number(rbl) || 0;
+    const payBank = isExpense ? neg(bank) : Number(bank) || 0;
+    const payUpi = isExpense ? neg(upi) : Number(upi) || 0;
 
     const splitTotal = Number(securityAmount) + Number(Balance);
-    const payTotal = Number(cash) + Number(rbl) + Number(bank) + Number(upi);
+    const payTotal = payCash + payRbl + payBank + payUpi;
 
     let amount = isRentOut ? splitTotal : payTotal;
-    if (isRefund) amount = -Math.abs(amount);
+    if (isRefund || isExpense) amount = -Math.abs(amount);
 
     updates.amount = amount;
     updates.totalTransaction = amount;
 
-    // ✅ Preserve original bill value — never change it
-    updates.billValue =
-      originalTransaction.billValue ??
-      originalTransaction.invoiceAmount ??
-      0;
+    // ✅ Preserve the original bill value — never change it.
+    // Income/expense entries used to be saved without a bill value (0), so the day book
+    // showed the amount instead and the "bill value" followed every edit. Freeze it to the
+    // entry's original amount (from its first edit history if it was edited before).
+    const storedBillValue = Number(originalTransaction.billValue);
+    if (originalTransaction.billValue != null && storedBillValue !== 0) {
+      updates.billValue = originalTransaction.billValue;
+    } else if (Number(originalTransaction.invoiceAmount)) {
+      updates.billValue = Number(originalTransaction.invoiceAmount);
+    } else {
+      const firstEdit = await TransactionHistory.findOne({
+        originalTransactionId: originalTransaction._id,
+        historyType: "EDIT",
+      }).sort({ createdAt: 1 }).lean();
+      updates.billValue = Number(firstEdit?.oldData?.amount ?? originalTransaction.amount) || 0;
+    }
 
     // ✅ Keep invoiceNo and customer name
     updates.invoiceNo =
@@ -196,11 +215,11 @@ export const editTransaction = async (req, res) => {
     updates.customerName =
       updates.customerName || originalTransaction.customerName || "";
 
-    // ✅ Explicitly set payment fields to ensure they are saved
-    updates.cash = String(cash) || "0";
-    updates.rbl = String(rbl) || "0"; // ✅ Explicitly save RBL
-    updates.bank = String(bank) || "0";
-    updates.upi = String(upi) || "0";
+    // ✅ Explicitly set payment fields to ensure they are saved (negative for expenses)
+    updates.cash = String(isExpense ? payCash : cash) || "0";
+    updates.rbl = String(isExpense ? payRbl : rbl) || "0"; // ✅ Explicitly save RBL
+    updates.bank = String(isExpense ? payBank : bank) || "0";
+    updates.upi = String(isExpense ? payUpi : upi) || "0";
 
     // ✅ RentOut logic
     if (isRentOut) {
@@ -278,6 +297,21 @@ export const getEditedTransactions = async (req, res) => {
       editedBy: { $exists: true }
     });
 
+    // Edited entries saved without a bill value (old income/expense rows): use the amount
+    // they had before their first edit, so the day book's bill value doesn't follow edits
+    const needOriginal = edited.filter((tx) => !Number(tx.billValue) && !Number(tx.invoiceAmount)).map((tx) => tx._id);
+    const originalAmounts = new Map();
+    if (needOriginal.length) {
+      const histories = await TransactionHistory.find({ originalTransactionId: { $in: needOriginal }, historyType: "EDIT" })
+        .sort({ createdAt: 1 })
+        .select("originalTransactionId oldData.amount")
+        .lean();
+      histories.forEach((h) => {
+        const key = String(h.originalTransactionId);
+        if (!originalAmounts.has(key) && h.oldData?.amount != null) originalAmounts.set(key, Number(h.oldData.amount) || 0);
+      });
+    }
+
     const formatted = edited.map(tx => {
       const cash = Number(tx.cash || 0);
       const rbl = Number(tx.rbl || 0);
@@ -307,7 +341,7 @@ export const getEditedTransactions = async (req, res) => {
 
         // ✅ Safe fallback: Only show Balance Payable for RentOut
         subCategory1: isRentOut ? (tx.subCategory1 || "Balance Payable") : "",
-        billValue: Number(tx.billValue ?? tx.invoiceAmount ?? 0),
+        billValue: Number(tx.billValue) || Number(tx.invoiceAmount) || originalAmounts.get(String(tx._id)) || 0,
 
         amount: typeof tx.amount !== "undefined" ? Number(tx.amount) : computedTotal,
         totalTransaction: typeof tx.totalTransaction !== "undefined" ? Number(tx.totalTransaction) : computedTotal,

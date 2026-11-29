@@ -24,7 +24,7 @@ import useSidebar from "../hooks/useSidebar";
 import Header from "../components/Header";
 import { mapLocNameToWarehouse as mapWarehouse } from "../utils/warehouseMapping";
 import { daybookToday } from "../utils/daybookDates";
-import { locCodeForStore } from "../utils/storeService";
+import { locCodeForStore, getStoreGstin, useActiveStores } from "../utils/storeService";
 
 const SalesInvoiceDetail = () => {
   const isSidebarOpen = useSidebar();
@@ -37,6 +37,7 @@ const SalesInvoiceDetail = () => {
   const [loadingList, setLoadingList] = useState(true);
   const [error, setError] = useState(null);
   const [storeInfo, setStoreInfo] = useState(null);
+  const { stores: activeStores } = useActiveStores();
   const [showSendMenu, setShowSendMenu] = useState(false);
   const [invoiceSearch, setInvoiceSearch] = useState("");
   
@@ -49,7 +50,11 @@ const SalesInvoiceDetail = () => {
 
   // Get current user info
   const currentUser = JSON.parse(localStorage.getItem("rootfinuser") || "{}");
-  const isAdminOrWarehouse = currentUser.power === 'admin' || currentUser.power === 'warehouse';
+  const userPowerLc = (currentUser.power || '').toLowerCase();
+  const userRoleLc = (currentUser.role || '').toLowerCase();
+  const isAdminOrWarehouse =
+    ['admin', 'superadmin', 'super_admin', 'warehouse'].includes(userPowerLc) ||
+    ['admin', 'superadmin', 'super_admin', 'warehouse_admin'].includes(userRoleLc);
 
   const API_URL = baseUrl?.baseUrl?.replace(/\/$/, "") || "http://localhost:7000";
 
@@ -676,6 +681,12 @@ const SalesInvoiceDetail = () => {
     ? invoice.lineItems 
     : returnInvoiceItems;
 
+  // Store GST number: Store record first, then the store list (which also carries the
+  // GST saved on the store's account in Manage Stores). Blank when none is set.
+  const storeGstin =
+    (storeInfo?.gst || "").toString().trim() ||
+    getStoreGstin(activeStores, invoice?.locCode, invoice?.branch);
+
   return (
     <>
       <Header title="Sales Invoices" />
@@ -945,11 +956,14 @@ const SalesInvoiceDetail = () => {
                       {storeInfo?.state && <div>{storeInfo.state}</div>}
                       {!storeInfo?.address && !storeInfo?.city && <div>Kerala, INDIA</div>}
                     </div>
-                    <div className="pt-1">
-                      <span className="inline-flex items-center px-2 py-0.5 bg-[#F3F4F6] border border-[#E5E7EB] text-[#111827] text-[11px] font-bold tracking-wider font-mono">
-                        GSTIN: 32AEHCR4208L1ZS
-                      </span>
-                    </div>
+                    {/* GSTIN comes from the GST number entered for the store in Manage Stores; hidden if none */}
+                    {storeGstin && (
+                      <div className="pt-1">
+                        <span className="inline-flex items-center px-2 py-0.5 bg-[#F3F4F6] border border-[#E5E7EB] text-[#111827] text-[11px] font-bold tracking-wider font-mono">
+                          GSTIN: {storeGstin}
+                        </span>
+                      </div>
+                    )}
                   </div>
 
                   {/* Tax Invoice Title & Status Pill */}

@@ -4,7 +4,7 @@ import { X, Edit, FileText, Check, ChevronRight } from "lucide-react";
 import AttachmentDisplay from "../components/AttachmentDisplay";
 import baseUrl from "../api/api";
 import useSidebar from "../hooks/useSidebar";
-import { findStore } from "../utils/storeService";
+import { findStore, getStoreGstin, useActiveStores } from "../utils/storeService";
 
 const formatCurrency = (value) => {
   return new Intl.NumberFormat("en-IN", {
@@ -31,6 +31,7 @@ const PurchaseReceiveDetail = () => {
   const API_URL = baseUrl?.baseUrl?.replace(/\/$/, "") || "http://localhost:7000";
 
   const [receive, setReceive] = useState(null);
+  const { stores: activeStores } = useActiveStores();
   const [vendor, setVendor] = useState(null);
   const [purchaseOrder, setPurchaseOrder] = useState(null);
   const [receives, setReceives] = useState([]);
@@ -150,7 +151,8 @@ const PurchaseReceiveDetail = () => {
   // Get company details (you may need to fetch this from user/organization settings)
   const companyName = "Rootements GOOD"; // This should come from user/organization settings
   const companyAddress = "Illath, Kurathikadu, Mavelikara, Assam, 690107"; // This should come from user/organization settings
-  const companyGSTIN = "45678"; // This should come from user/organization settings
+  // GSTIN of the receiving store (from Manage Stores); blank when none is set
+  const companyGSTIN = getStoreGstin(activeStores, receive.locCode, receive.warehouse, receive.branch);
   const companyCountry = "India";
 
   // Get vendor details
@@ -611,7 +613,7 @@ const PurchaseReceiveDetail = () => {
                       <p className="font-semibold">{companyName}</p>
                       <p>{companyAddress}</p>
                       <p>{companyCountry}</p>
-                      <p>GSTIN {companyGSTIN}</p>
+                      {companyGSTIN && <p>GSTIN {companyGSTIN}</p>}
                     </div>
                   </div>
                 </div>

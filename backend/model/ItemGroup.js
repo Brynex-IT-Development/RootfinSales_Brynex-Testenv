@@ -96,6 +96,10 @@ const ItemGroupSchema = new mongoose.Schema(
       type: Boolean,
       default: true,
     },
+    // Group created by a purchase bill that is still a draft (hidden until completed)
+    awaitingBill: {
+      type: Boolean,
+    },
     items: [
       {
         name: {
@@ -114,6 +118,10 @@ const ItemGroupSchema = new mongoose.Schema(
         isActive: {
           type: Boolean,
           default: true,
+        },
+        // Added by a purchase bill that is still a draft (hidden until completed)
+        awaitingBill: {
+          type: Boolean,
         },
         returnable: {
           type: Boolean,

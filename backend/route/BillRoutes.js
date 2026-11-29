@@ -7,6 +7,7 @@ import {
   deleteBill,
   convertPurchaseOrderToBill,
   convertPurchaseReceiveToBill,
+  emailBills,
 } from "../controllers/BillController.js";
 
 const router = express.Router();
@@ -15,6 +16,9 @@ router
   .route("/purchase/bills")
   .get(getBills)
   .post(createBill);
+
+// Email selected bills (must be before /purchase/bills/:id)
+router.post("/purchase/bills/email", emailBills);
 
 router
   .route("/purchase/bills/:id")

@@ -1058,6 +1058,20 @@ const NewVendorCreditForm = ({ creditId, isEditMode = false }) => {
   ]);
 
   // Calculate GST for a single line item (from Bills.jsx)
+  // Discount settings for the line calculation. A ₹ discount is spread across the rows in
+  // proportion to their amounts (fixedRatio) so it reduces the taxable amount — before,
+  // a ₹ discount (applied before tax) never changed the total.
+  const buildDiscountConfig = (rows) => {
+    const totalBase = (rows || []).reduce((sum, r) => sum + (parseFloat(r.quantity) || 0) * (parseFloat(r.rate) || 0), 0);
+    const value = parseFloat(discount.value) || 0;
+    return {
+      value: discount.value,
+      type: discount.type,
+      applyAfterTax: applyDiscountAfterTax,
+      fixedRatio: discount.type !== "%" && totalBase > 0 ? Math.min(1, Math.max(0, value) / totalBase) : 0,
+    };
+  };
+
   const calculateGSTLineItem = (row, discountConfig, allTaxOptions) => {
     const quantity = parseFloat(row.quantity) || 0;
     const rate = parseFloat(row.rate) || 0;
@@ -1125,11 +1139,11 @@ const NewVendorCreditForm = ({ creditId, isEditMode = false }) => {
     let amountForTaxCalculation = roundedBaseAmount;
     
     if (!discountConfig.applyAfterTax && discountConfig.value && parseFloat(discountConfig.value) > 0) {
-      if (discountConfig.type === "%") {
-        const discountPercent = parseFloat(discountConfig.value);
-        discountedAmount = baseAmount - (baseAmount * discountPercent / 100);
-      }
-      discountedAmount = Math.max(0, discountedAmount);
+      // % or ₹ (spread by fixedRatio) — tax is charged on the discounted amount
+      const ratio = discountConfig.type === "%"
+        ? Math.min(100, Math.max(0, parseFloat(discountConfig.value))) / 100
+        : (discountConfig.fixedRatio || 0);
+      discountedAmount = Math.max(0, baseAmount * (1 - ratio));
       // Round to 2 decimal places
       discountedAmount = parseFloat(discountedAmount.toFixed(2));
       amountForTaxCalculation = discountedAmount;
@@ -1272,11 +1286,7 @@ const NewVendorCreditForm = ({ creditId, isEditMode = false }) => {
           }
           
           const allTaxOptions = [...taxOptions, ...nonTaxableOptions];
-          const discountConfig = {
-            value: discount.value,
-            type: discount.type,
-            applyAfterTax: applyDiscountAfterTax,
-          };
+          const discountConfig = buildDiscountConfig(tableRows.map((r) => (r.id === updated.id ? updated : r)));
           
           const gstCalculation = calculateGSTLineItem(updated, discountConfig, allTaxOptions);
           
@@ -1306,11 +1316,7 @@ const NewVendorCreditForm = ({ creditId, isEditMode = false }) => {
     if (tableRows.length === 0) return;
     
     const allTaxOptions = [...taxOptions, ...nonTaxableOptions];
-    const discountConfig = {
-      value: discount.value,
-      type: discount.type,
-      applyAfterTax: applyDiscountAfterTax,
-    };
+    const discountConfig = buildDiscountConfig(tableRows);
 
     setTableRows(prevRows => 
       prevRows.map(row => {
@@ -1361,11 +1367,7 @@ const NewVendorCreditForm = ({ creditId, isEditMode = false }) => {
   // Calculate totals (from Bills.jsx)
   const calculateTotals = () => {
     const allTaxOptions = [...taxOptions, ...nonTaxableOptions];
-    const discountConfig = {
-      value: discount.value,
-      type: discount.type,
-      applyAfterTax: applyDiscountAfterTax,
-    };
+    const discountConfig = buildDiscountConfig(tableRows);
 
     const recalculatedRows = tableRows.map(row => {
       const gstCalculation = calculateGSTLineItem(row, discountConfig, allTaxOptions);
@@ -1377,16 +1379,11 @@ const NewVendorCreditForm = ({ creditId, isEditMode = false }) => {
     });
 
     // Calculate subtotal - Zoho Books rounds subtotal to 2 decimals
-    let subTotal = 0;
-    if (applyDiscountAfterTax) {
-      subTotal = recalculatedRows.reduce((sum, row) => {
-        return sum + (parseFloat(row.baseAmount) || 0);
-      }, 0);
-    } else {
-      subTotal = recalculatedRows.reduce((sum, row) => {
-        return sum + (parseFloat(row.discountedAmount) || 0);
-      }, 0);
-    }
+    // Sub Total is the amount before the discount; the discount is its own line and is
+    // taken off the total (Sub Total no longer changes as you type the discount)
+    const subTotalBeforeDiscount = recalculatedRows.reduce((sum, row) => sum + (parseFloat(row.baseAmount) || 0), 0);
+    const subTotalAfterDiscount = recalculatedRows.reduce((sum, row) => sum + (parseFloat(row.discountedAmount) || 0), 0);
+    let subTotal = subTotalBeforeDiscount;
     // Round subtotal to 2 decimals (Zoho Books behavior)
     subTotal = parseFloat(subTotal.toFixed(2));
 
@@ -1404,20 +1401,15 @@ const NewVendorCreditForm = ({ creditId, isEditMode = false }) => {
     if (discount.value && parseFloat(discount.value) > 0) {
       if (applyDiscountAfterTax) {
         if (discount.type === "%") {
-          discountAmount = ((subTotal + totalTax) * parseFloat(discount.value)) / 100;
+          discountAmount = ((subTotal + totalTax) * Math.min(100, parseFloat(discount.value))) / 100;
         } else {
-          discountAmount = parseFloat(discount.value) || 0;
+          discountAmount = Math.min(subTotal + totalTax, parseFloat(discount.value) || 0);
         }
       } else {
-        const totalBaseAmount = recalculatedRows.reduce((sum, row) => {
-          return sum + (parseFloat(row.baseAmount) || 0);
-        }, 0);
-        if (discount.type === "%") {
-          discountAmount = (totalBaseAmount * parseFloat(discount.value)) / 100;
-        } else {
-          discountAmount = parseFloat(discount.value) || 0;
-        }
+        // Exactly what was taken off the lines (works for % and ₹, no rounding gaps)
+        discountAmount = Math.max(0, subTotalBeforeDiscount - subTotalAfterDiscount);
       }
+      discountAmount = parseFloat(discountAmount.toFixed(2));
     }
 
     // Aggregate tax breakdown - Show CGST and SGST separately
@@ -1494,9 +1486,8 @@ const NewVendorCreditForm = ({ creditId, isEditMode = false }) => {
           // Discount applied after tax: TDS base = subtotal (discount not applied to subtotal yet)
           baseAmountForTds = subTotal;
         } else {
-          // Discount applied before tax: subtotal already includes discount
-          // TDS base = discounted subtotal
-          baseAmountForTds = subTotal;
+          // Discount applied before tax: TDS on the amount after the discount
+          baseAmountForTds = Math.max(0, subTotal - discountAmount);
         }
         
         // Calculate TDS amount: base amount × TDS rate / 100
@@ -1509,16 +1500,12 @@ const NewVendorCreditForm = ({ creditId, isEditMode = false }) => {
     // Calculate final total (Zoho Books formula)
     let finalTotal = 0;
     
-    if (applyDiscountAfterTax) {
-      // Discount applied after tax: subtotal + tax - discount - tds/tcs + adjustment
-      finalTotal = subTotal + totalTax - discountAmount - tdsTcsAmount + adjustmentAmount;
-    } else {
-      // Discount applied before tax: subtotal already includes discount, so just add tax
-      // subtotal = sum of discountedAmount, so: subtotal + tax - tds/tcs + adjustment
-      finalTotal = subTotal + totalTax - tdsTcsAmount + adjustmentAmount;
-    }
+    // Sub Total (before discount) - discount + tax - TDS/TCS + adjustment.
+    // Before tax, the tax is already on the discounted amount.
+    finalTotal = subTotal - discountAmount + totalTax - tdsTcsAmount + adjustmentAmount;
 
     return {
+      rows: recalculatedRows,
       subTotal: subTotal.toFixed(2),
       discountAmount: discountAmount.toFixed(2),
       taxBreakdown,
@@ -1741,8 +1728,8 @@ const NewVendorCreditForm = ({ creditId, isEditMode = false }) => {
 
       const creditDateObj = parseDate(creditDate);
 
-      // Prepare items array
-      const items = tableRows.map(row => ({
+      // Prepare items array (freshly recalculated rows so line amounts match the totals)
+      const items = (totals.rows || tableRows).map(row => ({
         itemId: row.itemData?._id || null,
         itemName: row.item || row.itemData?.itemName || "",
         itemDescription: row.itemDescription || "",
@@ -2148,27 +2135,51 @@ const NewVendorCreditForm = ({ creditId, isEditMode = false }) => {
 
               {/* Discount Section */}
               <div className="space-y-2 py-1">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[13px] font-medium text-[#212121]">Discount</span>
-                  <div className="flex items-center gap-2">
-                    <Input 
-                      className="w-20 text-[13px] text-right table-input" 
-                      value={discount.value}
-                      onChange={(e) => setDiscount({ ...discount, value: e.target.value })}
-                      type="number"
-                      step="0.01"
-                    />
-                    <Select 
-                      className="w-16 text-[13px] table-input"
-                      value={discount.type}
-                      onChange={(e) => setDiscount({ ...discount, type: e.target.value })}
-                    >
-                      <option value="%">%</option>
-                      <option value="₹">₹</option>
-                    </Select>
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-[13px] font-medium text-[#212121] shrink-0">Discount</span>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className="flex h-[38px] rounded-[10px] border border-[#E5E5E5] bg-white overflow-hidden focus-within:border-[#F2572B]">
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={discount.value}
+                        onChange={(e) => {
+                          // numbers and one decimal point only
+                          const v = e.target.value.replace(/[^0-9.]/g, "").replace(/(\..*)\./g, "$1");
+                          setDiscount({ ...discount, value: v });
+                        }}
+                        onBlur={() => { if (discount.value === "" || discount.value === ".") setDiscount({ ...discount, value: "0" }); }}
+                        placeholder="0"
+                        aria-label="Discount value"
+                        className="w-[76px] h-full px-3 text-[13px] text-right text-[#212121] placeholder:text-[#A1A1AA] focus:outline-none bg-transparent"
+                      />
+                      <div className="flex border-l border-[#E5E5E5]" role="group" aria-label="Discount type">
+                        {["%", "₹"].map((t) => (
+                          <button
+                            key={t}
+                            type="button"
+                            onClick={() => setDiscount({ ...discount, type: t })}
+                            aria-pressed={discount.type === t}
+                            className={`w-[34px] h-full text-[13px] font-semibold transition-colors cursor-pointer ${
+                              discount.type === t ? "bg-[#F2572B] text-white" : "bg-white text-[#525252] hover:bg-[#FAFAFA]"
+                            }`}
+                          >
+                            {t}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <span className="min-w-[84px] text-right text-[13px] font-medium tabular-nums text-[#DC2626] whitespace-nowrap">
+                      {parseFloat(totals.discountAmount) > 0 ? `- ₹ ${totals.discountAmount}` : "₹ 0.00"}
+                    </span>
                   </div>
-                  <span className="text-[13px] font-medium text-[#7A7A7A] w-20 text-right tabular-nums">{totals.discountAmount}</span>
                 </div>
+                {discount.type === "%" && parseFloat(discount.value) > 100 && (
+                  <p className="text-[11px] text-[#DC2626] text-right">A discount can't be more than 100% — capped at 100%.</p>
+                )}
+                {discount.type === "₹" && parseFloat(discount.value) > parseFloat(totals.subTotal || 0) && parseFloat(totals.subTotal || 0) > 0 && (
+                  <p className="text-[11px] text-[#DC2626] text-right">Discount is more than the sub total — capped at ₹ {totals.subTotal}.</p>
+                )}
                 <div className="flex items-center justify-end">
                   <button
                     type="button"

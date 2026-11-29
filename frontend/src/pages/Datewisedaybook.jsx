@@ -1,13 +1,14 @@
 import Headers from '../components/Header.jsx';
 import React, { useEffect, useRef, useState } from "react";
 import { useEnterToSave } from "../hooks/useEnterToSave";
-import Select from "react-select";
+import Select, { components as selectComponents } from "react-select";
 import baseUrl from '../api/api.js';
 import { CSVLink } from 'react-csv';
 import { Helmet } from "react-helmet";
 import { FiDownload, FiEdit2 } from "react-icons/fi";
 import useSidebar from "../hooks/useSidebar";
 import { excludeAdminOnlyTransactions } from "../utils/adminTransactionVisibility.js";
+import { getTxTime } from "../utils/txTime.js";
 
 const categories = [
   { value: "all", label: "All" },
@@ -23,6 +24,7 @@ const categories = [
 
 const headers = [
   { label: "Date", key: "date" },
+  { label: "Time", key: "time" },
   { label: "Invoice No", key: "invoiceNo" },
   { label: "Customer Name", key: "customerName" },
   { label: "Quantity", key: "quantity" },
@@ -118,6 +120,43 @@ const CATEGORY_LABEL_MAP = {
 };
 const getCatLabel = (val) => CATEGORY_LABEL_MAP[(val || "").toLowerCase().trim()] || val;
 
+const toTitle = (s) => String(s || "").replace(/\b\w/g, (c) => c.toUpperCase());
+
+// Multi-select helpers: checkbox options + compact "N selected" display
+const CheckboxOption = (props) => (
+  <selectComponents.Option {...props}>
+    <div className="flex items-center gap-2">
+      <input type="checkbox" checked={props.isSelected} readOnly className="accent-[#F2572B] shrink-0" />
+      <span className="truncate">{props.label}</span>
+    </div>
+  </selectComponents.Option>
+);
+
+const CompactValueContainer = ({ children, ...props }) => {
+  const selected = props.getValue();
+  const [values, input] = Array.isArray(children) ? children : [children, null];
+  return (
+    <selectComponents.ValueContainer {...props}>
+      {selected.length > 1 ? (
+        <span className="truncate text-[13px] text-[#212121]">
+          {selected.some((o) => o.value === "all") ? "All" : `${selected.length} selected`}
+        </span>
+      ) : values}
+      {input}
+    </selectComponents.ValueContainer>
+  );
+};
+
+const ALL_OPTION = { value: "all", label: "All" };
+
+// Normalises react-select multi onChange so "All" is exclusive:
+// picking "All" clears the rest, picking anything else drops "All".
+const handleMultiChange = (setter) => (opts, meta) => {
+  const list = opts || [];
+  if (meta?.option?.value === "all") return setter([]);
+  setter(list.filter((o) => o.value !== "all"));
+};
+
 import { fetchActiveStores, getActiveStores } from "../utils/storeService.js";
 
 import { appSelectStyles } from "../components/AppSelect.jsx";
@@ -133,6 +172,7 @@ const allStoresCsvHeaders = [
 
 const multiBranchCsvHeaders = [
   { label: "Date", key: "date" },
+  { label: "Time", key: "time" },
   { label: "Invoice No", key: "invoiceNo" },
   { label: "Customer Name", key: "customerName" },
   { label: "Quantity", key: "quantity" },
@@ -189,9 +229,29 @@ const Datewisedaybook = () => {
     : allLocations;
 
   const [selectedStore, setSelectedStore] = useState("current");
+  const [selectedStores, setSelectedStores] = useState([]); // stores selected for multi-branch view
+  // "store:<locCode>" picks a specific store; otherwise the logged-in user's store
+  const activeLocCode = selectedStore.startsWith("store:") ? selectedStore.slice(6) : currentusers.locCode;
+  const canPickStores = (currentusers.power || "").toLowerCase() === "admin" || isClusterManager;
+  const storeNameFor = (code) => allLocations.find((l) => String(l.locCode) === String(code))?.locName || "";
+  const currentStoreLabel = `Current Store (${storeNameFor(currentusers.locCode) ? `${storeNameFor(currentusers.locCode)} - ` : ""}${currentusers.locCode})`;
+  const storeOptions = [
+    { value: "current", label: currentStoreLabel },
+    ...(canPickStores ? [{ value: "all", label: "All Stores (Totals)" }] : []),
+    ...((currentusers.power || "").toLowerCase() === "admin" ? [{ value: "multi", label: "Multiple Branches" }] : []),
+    ...(canPickStores
+      ? visibleLocations
+          .filter((l) => String(l.locCode) !== String(currentusers.locCode))
+          .map((l) => ({ value: `store:${l.locCode}`, label: `${l.locName} (${l.locCode})` }))
+      : []),
+  ];
+  const selectedStoreLabel =
+    selectedStore === "current" ? currentStoreLabel
+      : selectedStore === "all" ? "All Stores"
+      : selectedStore === "multi" ? `Multiple Branches (${selectedStores.length})`
+      : `${storeNameFor(activeLocCode)} (${activeLocCode})`;
   const [allStoresSummary, setAllStoresSummary] = useState([]);
   const [allStoresTotals, setAllStoresTotals] = useState({ cash: 0, rbl: 0, bank: 0, upi: 0, amount: 0 }); // ✅ Added rbl
-  const [selectedStores, setSelectedStores] = useState([]); // stores selected for multi-branch view
   const [showStoreSelector, setShowStoreSelector] = useState(false);
   const [multiBranchData, setMultiBranchData] = useState([]); // merged transactions from all selected stores
   const [multiBranchFetching, setMultiBranchFetching] = useState(false);
@@ -218,8 +278,8 @@ const Datewisedaybook = () => {
       ? "2025-01-01"
       : new Date(new Date(fromDate).setDate(new Date(fromDate).getDate() - 1)).toISOString().split("T")[0];
 
-    const mongoU = `${baseUrl.baseUrl}user/Getpayment?LocCode=${currentusers.locCode}&DateFrom=${fromDate}&DateTo=${toDate}`;
-    const openingU = `${baseUrl.baseUrl}user/getsaveCashBank?locCode=${currentusers.locCode}&date=${prevDayStr}`;
+    const mongoU = `${baseUrl.baseUrl}user/Getpayment?LocCode=${activeLocCode}&DateFrom=${fromDate}&DateTo=${toDate}`;
+    const openingU = `${baseUrl.baseUrl}user/getsaveCashBank?locCode=${activeLocCode}&date=${prevDayStr}`;
 
     setApiUrl5(openingU);
     GetCreateCashBank(openingU);
@@ -263,6 +323,7 @@ const Datewisedaybook = () => {
         return {
           ...tx,
           date: tx.date?.split("T")[0] || "",
+          time: getTxTime(tx),
           Category: tx.type,
           SubCategory: subCatLabel,
           SubCategory1: tx.subCategory1 || tx.SubCategory1 || "",
@@ -353,6 +414,7 @@ const Datewisedaybook = () => {
             return {
               ...tx,
               date: tx.date?.split("T")[0] || "",
+              time: getTxTime(tx),
               Category: tx.type,
               SubCategory: subCatLabel,
               SubCategory1: tx.subCategory1 || tx.SubCategory1 || "",
@@ -414,6 +476,7 @@ const Datewisedaybook = () => {
         return {
           ...tx,
           date: tx.date?.split("T")[0] || "",
+          time: getTxTime(tx),
           Category: tx.type,
           SubCategory: subCatLabel,
           SubCategory1: tx.subCategory1 || tx.SubCategory1 || "",
@@ -492,57 +555,151 @@ const Datewisedaybook = () => {
   const handlePrint = () => {
     if (!printRef.current) return;
 
-    const tableHtml = printRef.current.innerHTML;
-    const w = window.open("", "_blank", "width=900,height=600");
+    // Work on a clone so the live page is untouched
+    const clone = printRef.current.cloneNode(true);
 
-    w.document.write(`
+    // Drop UI-only parts: Action column, loading skeleton, form inputs
+    clone.querySelectorAll(".print-hide, .shimmer, button").forEach((el) => el.remove());
+    clone.querySelectorAll("input").forEach((el) => {
+      el.replaceWith(document.createTextNode(el.value ?? ""));
+    });
+    // Attachment links -> plain text (icons/links are meaningless on paper)
+    clone.querySelectorAll("a").forEach((a) => a.replaceWith(document.createTextNode("Yes")));
+    // Remove scroll containers / sticky headers / fixed widths so every row prints
+    clone.querySelectorAll("[style]").forEach((el) => {
+      el.style.maxHeight = "";
+      el.style.overflow = "";
+      el.style.overflowX = "";
+      el.style.overflowY = "";
+      el.style.position = "";
+      el.style.minWidth = "";
+      el.style.top = "";
+      el.style.bottom = "";
+    });
+
+    const escapeHtml = (v) =>
+      String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    const fmtDate = (d) => (d ? d.split("-").reverse().join("-") : "");
+    const dateRange = fromDate === toDate ? fmtDate(fromDate) : `${fmtDate(fromDate)} to ${fmtDate(toDate)}`;
+    const printedAt = new Date().toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" });
+
+    const w = window.open("", "_blank", "width=1100,height=700");
+    if (!w) {
+      alert("Please allow pop-ups to print the report.");
+      return;
+    }
+
+    w.document.write(`<!doctype html>
     <html>
       <head>
-        <title>Financial Summary</title>
+        <meta charset="utf-8" />
+        <title>Financial Summary - ${escapeHtml(dateRange)}</title>
         <style>
-          @page { margin: 10mm; }
-          body  { font-family: Arial, sans-serif; }
-          table { width: 100%; border-collapse: collapse; }
-          th,td { border: 1px solid #000; padding: 4px; white-space: nowrap; }
-          tr    { break-inside: avoid; }
+          @page { size: A4 landscape; margin: 8mm; }
+          * { box-sizing: border-box; }
+          body { font-family: Arial, Helvetica, sans-serif; color: #111; margin: 0; font-size: 9px;
+                 -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+          .report-head { display: flex; justify-content: space-between; align-items: flex-end;
+                         border-bottom: 2px solid #111; padding-bottom: 6px; margin-bottom: 8px; }
+          .report-head h1 { font-size: 15px; margin: 0 0 4px; }
+          .meta { font-size: 9.5px; line-height: 1.5; }
+          .meta b { display: inline-block; min-width: 78px; }
+          .right { text-align: right; }
+          table { width: 100%; border-collapse: collapse; table-layout: auto; }
+          thead { display: table-header-group; }
+          tfoot { display: table-row-group; }
+          tr { page-break-inside: avoid; break-inside: avoid; }
+          th, td { border: 1px solid #555; padding: 3px 4px; vertical-align: top;
+                   white-space: normal; word-break: break-word; text-align: left; }
+          th { background: #1e1e1e; color: #fff; font-size: 8.5px; text-transform: uppercase; }
+          .text-right { text-align: right; }
+          .text-center { text-align: center; }
+          .whitespace-nowrap { white-space: nowrap; }
+          .tx-time { font-size: 8px; color: #555; }
+          .print-opening td, tfoot td { background: #e5e5e5; font-weight: bold; }
+          .uppercase { text-transform: uppercase; }
+          .font-bold, .font-semibold { font-weight: bold; }
+          svg { display: none; }
         </style>
       </head>
-      <body>${tableHtml}</body>
-    </html>
-  `);
+      <body>
+        <div class="report-head">
+          <div>
+            <h1>Financial Summary Report</h1>
+            <div class="meta">
+              <div><b>Store:</b> ${escapeHtml(selectedStoreLabel)}</div>
+              <div><b>Date:</b> ${escapeHtml(dateRange)}</div>
+            </div>
+          </div>
+          <div class="meta right">
+            <div><b>Category:</b> ${escapeHtml(categoryFilterLabel)}</div>
+            <div><b>Sub Category:</b> ${escapeHtml(subCategoryFilterLabel)}</div>
+            <div><b>Printed:</b> ${escapeHtml(printedAt)}</div>
+          </div>
+        </div>
+        ${clone.innerHTML}
+      </body>
+    </html>`);
     w.document.close();
     w.focus();
-    w.print();
-    w.close();
+    // Give the new window a moment to lay out before opening the print dialog
+    setTimeout(() => {
+      w.print();
+      w.onafterprint = () => w.close();
+    }, 300);
   };
 
   const [mongoTransactions, setMongoTransactions] = useState([]);
   const [mergedTransactions, setMergedTransactions] = useState([]);
 
-  const [selectedCategory, setSelectedCategory] = useState(categories[0]);
-  const [selectedSubCategory, setSelectedSubCategory] = useState(subCategories[0]);
+  // Multi-select filters — an empty array means "All"
+  const [selectedCategories, setSelectedCategories] = useState([]);
+  const [selectedSubCategories, setSelectedSubCategories] = useState([]);
 
-  const selectedCategoryValue = selectedCategory?.value?.toLowerCase() || "all";
-  const selectedSubCategoryValue = selectedSubCategory?.value?.toLowerCase() || "all";
+  const lc = (v) => String(v ?? "").toLowerCase().trim();
+  const categorySet = new Set(selectedCategories.map((o) => lc(o.value)));
+  const subCategorySet = new Set(selectedSubCategories.map((o) => lc(o.value)));
+
+  const matchesFilters = (t) => {
+    const cats = [t.Category, t.type, t.category].map(lc).filter(Boolean);
+    const subs = [t.SubCategory, t.subCategory, t.SubCategory1, t.subCategory1, t.category, t.type]
+      .map(lc)
+      .filter(Boolean);
+    const catOk = categorySet.size === 0 || cats.some((c) => categorySet.has(c));
+    const subOk = subCategorySet.size === 0 || subs.some((c) => subCategorySet.has(c));
+    return catOk && subOk;
+  };
+
+  // Option lists: the known categories plus any extra values present in the fetched data,
+  // so every category / sub-category that actually exists can be selected.
+  const sourceRows = selectedStore === "multi" ? multiBranchData : mergedTransactions;
+  const buildOptions = (base, values) => {
+    const seen = new Set(base.map((o) => lc(o.value)));
+    const extra = [];
+    values.forEach((v) => {
+      const key = lc(v);
+      if (!key || seen.has(key)) return;
+      seen.add(key);
+      extra.push({ value: v, label: toTitle(getCatLabel(v)) });
+    });
+    extra.sort((a, b) => a.label.localeCompare(b.label));
+    return [ALL_OPTION, ...base, ...extra];
+  };
+  const categoryOptions = buildOptions(
+    categories.filter((o) => o.value !== "all"),
+    sourceRows.map((t) => t.Category || t.type)
+  );
+  const subCategoryOptions = buildOptions(
+    subCategories.filter((o) => o.value !== "all"),
+    sourceRows.flatMap((t) => [t.SubCategory, t.SubCategory1])
+  );
+  const categoryFilterLabel = selectedCategories.length ? selectedCategories.map((o) => o.label).join(", ") : "All";
+  const subCategoryFilterLabel = selectedSubCategories.length ? selectedSubCategories.map((o) => o.label).join(", ") : "All";
 
   const toNumber = (v) => (isNaN(+v) ? 0 : +v);
 
-  const displayedRows = mergedTransactions.filter((t) => {
-    const category = (t.Category ?? t.type ?? "").toLowerCase();
-    const subCategory = (t.SubCategory ?? "").toLowerCase();
-    const subCategory1 = (t.SubCategory1 ?? "").toLowerCase();
-    const isRentOut = category === "rentout";
-
-    const matchesCategory =
-      selectedCategoryValue === "all" || category === selectedCategoryValue;
-
-    const matchesSubCategory =
-      selectedSubCategoryValue === "all" ||
-      subCategory === selectedSubCategoryValue ||
-      (isRentOut && subCategory1 === selectedSubCategoryValue);
-
-    return matchesCategory && matchesSubCategory;
-  });
+  const displayedRows = mergedTransactions.filter(matchesFilters);
+  const displayedMultiRows = multiBranchData.filter(matchesFilters);
 
   // ✅ CRITICAL FIX: Use 'cash' field (calculated closing cash) for opening balance, not 'Closecash' (physical cash)
   // The 'cash' field contains the previous day's total closing cash, which should be today's opening
@@ -599,15 +756,7 @@ const Datewisedaybook = () => {
       attachment: "",
     },
 
-    ...(mergedTransactions)
-      .filter(
-        (t) =>
-          (selectedCategoryValue === "all" ||
-            (t.Category ?? t.type ?? "").toLowerCase() === selectedCategoryValue) &&
-          (selectedSubCategoryValue === "all" ||
-            (t.SubCategory ?? "").toLowerCase() === selectedSubCategoryValue ||
-            (t.SubCategory1 ?? "").toLowerCase() === selectedSubCategoryValue)
-      )
+    ...displayedRows
       .map((t) => {
         const isReturn = t.Category === "Return";
         const isCancel = t.Category === "Cancel";
@@ -632,6 +781,7 @@ const Datewisedaybook = () => {
 
         return {
           date: t.date,
+          time: t.time || "",
           invoiceNo: t.invoiceNo || t.locCode || "",
           customerName: t.customerName || "",
           quantity: t.quantity || 1,
@@ -985,9 +1135,14 @@ const Datewisedaybook = () => {
                       <label className="rf-field-label !text-[#6A6A6A]">Category</label>
                       <Select
                         classNamePrefix="rf-select"
-                        options={categories}
-                        value={selectedCategory}
-                        onChange={setSelectedCategory}
+                        isMulti
+                        closeMenuOnSelect={false}
+                        hideSelectedOptions={false}
+                        isClearable={false}
+                        options={categoryOptions}
+                        value={selectedCategories.length ? selectedCategories : [ALL_OPTION]}
+                        onChange={handleMultiChange(setSelectedCategories)}
+                        components={{ Option: CheckboxOption, ValueContainer: CompactValueContainer, MultiValueRemove: () => null }}
                         menuPortalTarget={document.body}
                         styles={appSelectStyles}
                       />
@@ -998,34 +1153,35 @@ const Datewisedaybook = () => {
                       <label className="rf-field-label !text-[#6A6A6A]">Sub Category</label>
                       <Select
                         classNamePrefix="rf-select"
-                        options={subCategories}
-                        value={selectedSubCategory}
-                        onChange={setSelectedSubCategory}
+                        isMulti
+                        closeMenuOnSelect={false}
+                        hideSelectedOptions={false}
+                        isClearable={false}
+                        options={subCategoryOptions}
+                        value={selectedSubCategories.length ? selectedSubCategories : [ALL_OPTION]}
+                        onChange={handleMultiChange(setSelectedSubCategories)}
+                        components={{ Option: CheckboxOption, ValueContainer: CompactValueContainer, MultiValueRemove: () => null }}
                         menuPortalTarget={document.body}
                         styles={appSelectStyles}
                       />
                     </div>
 
                     {/* Store */}
-                    <div className="rf-form-field !mb-0 w-[195px]">
+                    <div className="rf-form-field !mb-0 w-[240px]">
                       <label className="rf-field-label !text-[#6A6A6A]">Store</label>
                       <Select
                         classNamePrefix="rf-select"
-                        options={[
-                          { value: "current", label: `Current Store (${currentusers.locCode})` },
-                          ...(((currentusers.power || '').toLowerCase() === 'admin' || isClusterManager)
-                            ? [{ value: "all", label: "All Stores (Totals)" }]
-                            : []),
-                          ...(((currentusers.power || '').toLowerCase() === 'admin')
-                            ? [{ value: "multi", label: "Multiple Branches" }]
-                            : []),
-                        ]}
-                        value={[
-                          { value: "current", label: `Current Store (${currentusers.locCode})` },
-                          { value: "all", label: "All Stores (Totals)" },
-                          { value: "multi", label: "Multiple Branches" }
-                        ].find(o => o.value === selectedStore)}
-                        onChange={(opt) => setSelectedStore(opt ? opt.value : "current")}
+                        options={storeOptions}
+                        value={storeOptions.find(o => o.value === selectedStore) || storeOptions[0]}
+                        onChange={(opt) => {
+                          setSelectedStore(opt ? opt.value : "current");
+                          // clear previous store's rows so they aren't mistaken for the new store
+                          setMergedTransactions([]);
+                          setMongoTransactions([]);
+                          setPreOpen([]);
+                          setEditingIndex(null);
+                        }}
+                        isSearchable
                         menuPortalTarget={document.body}
                         styles={appSelectStyles}
                       />
@@ -1081,7 +1237,7 @@ const Datewisedaybook = () => {
                   {/* Export CSV & Print PDF */}
                   <div className="flex items-center gap-3">
                     <CSVLink
-                      data={selectedStore === "all" ? allStoresSummary : selectedStore === "multi" ? multiBranchData.map(t => ({ ...t, attachment: t.hasAttachment ? "Yes" : "No" })) : exportData}
+                      data={selectedStore === "all" ? allStoresSummary : selectedStore === "multi" ? displayedMultiRows.map(t => ({ ...t, SubCategory: getCatLabel(t.SubCategory), attachment: t.hasAttachment ? "Yes" : "No" })) : exportData}
                       headers={selectedStore === "all" ? allStoresCsvHeaders : selectedStore === "multi" ? multiBranchCsvHeaders : headers}
                       filename={`${fromDate} to ${toDate} report.csv`}
                     >
@@ -1191,26 +1347,13 @@ const Datewisedaybook = () => {
                         </tr>
                       </thead>
                       <tbody>
-                        {multiBranchData
-                          .filter(t =>
-                            (selectedCategoryValue === "all" ||
-                              t.category?.toLowerCase() === selectedCategoryValue ||
-                              t.Category?.toLowerCase() === selectedCategoryValue ||
-                              t.type?.toLowerCase() === selectedCategoryValue) &&
-                            (selectedSubCategoryValue === "all" ||
-                              t.subCategory?.toLowerCase() === selectedSubCategoryValue ||
-                              t.SubCategory?.toLowerCase() === selectedSubCategoryValue ||
-                              t.type?.toLowerCase() === selectedSubCategoryValue ||
-                              t.subCategory1?.toLowerCase() === selectedSubCategoryValue ||
-                              t.SubCategory1?.toLowerCase() === selectedSubCategoryValue ||
-                              t.category?.toLowerCase() === selectedSubCategoryValue)
-                          )
+                        {displayedMultiRows
                           .map((t, index) => {
                             if (t.Category === "RentOut") {
                               return (
                                 <React.Fragment key={`mb-frag-${t._id || t.invoiceNo || index}`}>
                                   <tr key={`mb-${index}-sec`} className="border-b border-gray-100 hover:bg-gray-50/80 transition-colors">
-                                    <td className="px-3 py-2 text-gray-700 border-r border-gray-100 text-xs">{t.date}</td>
+                                    <td className="px-3 py-2 text-gray-700 border-r border-gray-100 text-xs whitespace-nowrap">{t.date}{t.time && <div className="text-[10px] text-gray-500 tx-time">{t.time}</div>}</td>
                                     <td className="px-3 py-2 text-gray-700 border-r border-gray-100 text-xs">{t.invoiceNo || t.locCode}</td>
                                     <td className="px-3 py-2 text-gray-700 border-r border-gray-100 text-xs">{t.customerName || "-"}</td>
                                     <td rowSpan="2" className="px-3 py-2 text-gray-700 border-r border-gray-100 text-xs">{t.quantity}</td>
@@ -1233,7 +1376,7 @@ const Datewisedaybook = () => {
                                     <td rowSpan="2" className="px-3 py-2 text-gray-700 border-r border-gray-100 text-xs font-medium">{t.branch}</td>
                                   </tr>
                                   <tr key={`mb-${index}-bal`} className="border-b border-gray-100 hover:bg-gray-50/80 transition-colors">
-                                    <td className="px-3 py-2 text-gray-700 border-r border-gray-100 text-xs">{t.date}</td>
+                                    <td className="px-3 py-2 text-gray-700 border-r border-gray-100 text-xs whitespace-nowrap">{t.date}{t.time && <div className="text-[10px] text-gray-500 tx-time">{t.time}</div>}</td>
                                     <td className="px-3 py-2 text-gray-700 border-r border-gray-100 text-xs">{t.invoiceNo || t.locCode}</td>
                                     <td className="px-3 py-2 text-gray-700 border-r border-gray-100 text-xs">{t.customerName || "-"}</td>
                                     <td className="px-3 py-2 text-gray-700 border-r border-gray-100 text-xs">{t.SubCategory1}</td>
@@ -1245,7 +1388,7 @@ const Datewisedaybook = () => {
                             }
                             return (
                               <tr key={`mb-${t.invoiceNo || t._id || t.locCode}-${index}`} className="border-b border-gray-100 hover:bg-gray-50/80 transition-colors">
-                                <td className="px-3 py-2 text-gray-700 border-r border-gray-100 text-xs">{t.date}</td>
+                                <td className="px-3 py-2 text-gray-700 border-r border-gray-100 text-xs whitespace-nowrap">{t.date}{t.time && <div className="text-[10px] text-gray-500 tx-time">{t.time}</div>}</td>
                                 <td className="px-3 py-2 text-gray-700 border-r border-gray-100 text-xs">{t.invoiceNo || t.locCode}</td>
                                 <td className="px-3 py-2 text-gray-700 border-r border-gray-100 text-xs">{t.customerName || "-"}</td>
                                 <td className="px-3 py-2 text-gray-700 border-r border-gray-100 text-xs">{t.quantity}</td>
@@ -1286,16 +1429,16 @@ const Datewisedaybook = () => {
                           <td colSpan="10" className="px-3 py-2.5 text-left text-gray-800 text-xs font-bold uppercase tracking-wide">Total</td>
                           <td className="px-3 py-2.5"></td>
                           <td className="px-3 py-2.5 text-right text-gray-900 text-xs font-bold">
-                            {Math.round(multiBranchData.reduce((s, r) => s + (isNaN(+r.cash) ? 0 : +r.cash), 0)).toLocaleString()}
+                            {Math.round(displayedMultiRows.reduce((s, r) => s + (isNaN(+r.cash) ? 0 : +r.cash), 0)).toLocaleString()}
                           </td>
                           <td className="px-3 py-2.5 text-right text-gray-900 text-xs font-bold">
-                            {Math.round(multiBranchData.reduce((s, r) => s + (isNaN(+r.rbl) ? 0 : +r.rbl), 0)).toLocaleString()}
+                            {Math.round(displayedMultiRows.reduce((s, r) => s + (isNaN(+r.rbl) ? 0 : +r.rbl), 0)).toLocaleString()}
                           </td>
                           <td className="px-3 py-2.5 text-right text-gray-900 text-xs font-bold">
-                            {Math.round(multiBranchData.reduce((s, r) => s + (isNaN(+r.bank) ? 0 : +r.bank), 0)).toLocaleString()}
+                            {Math.round(displayedMultiRows.reduce((s, r) => s + (isNaN(+r.bank) ? 0 : +r.bank), 0)).toLocaleString()}
                           </td>
                           <td className="px-3 py-2.5 text-right text-gray-900 text-xs font-bold">
-                            {Math.round(multiBranchData.reduce((s, r) => s + (isNaN(+r.upi) ? 0 : +r.upi), 0)).toLocaleString()}
+                            {Math.round(displayedMultiRows.reduce((s, r) => s + (isNaN(+r.upi) ? 0 : +r.upi), 0)).toLocaleString()}
                           </td>
                           <td className="px-3 py-2.5"></td>
                           <td className="px-3 py-2.5"></td>
@@ -1332,12 +1475,12 @@ const Datewisedaybook = () => {
                           <th className="px-3 py-3 text-right font-bold whitespace-nowrap border-r border-[#333333] text-xs">Card/Bank</th>
                           <th className="px-3 py-3 text-right font-bold whitespace-nowrap border-r border-[#333333] text-xs">UPI</th>
                           <th className="px-3 py-3 text-left font-bold whitespace-nowrap border-r border-[#333333] text-xs">Attachment</th>
-                          {showAction && <th className="px-3 py-3 text-center font-bold whitespace-nowrap border-r border-[#333333] text-xs">Action</th>}
+                          {showAction && <th className="print-hide px-3 py-3 text-center font-bold whitespace-nowrap border-r border-[#333333] text-xs">Action</th>}
                         </tr>
                       </thead>
 
                       <tbody>
-                        <tr className="bg-gray-100/70 font-bold text-gray-800 border-b border-gray-200">
+                        <tr className="print-opening bg-gray-100/70 font-bold text-gray-800 border-b border-gray-200">
                           <td colSpan="10" className="px-3 py-2.5 text-xs uppercase tracking-wide font-bold">
                             Opening Balance
                           </td>
@@ -1347,24 +1490,10 @@ const Datewisedaybook = () => {
                           <td className="px-3 py-2.5 text-right font-bold">0</td>
                           <td className="px-3 py-2.5 text-right font-bold">0</td>
                           <td className="px-3 py-2.5"></td>
-                          {showAction && <td className="px-3 py-2.5"></td>}
+                          {showAction && <td className="print-hide px-3 py-2.5"></td>}
                         </tr>
 
-                        {mergedTransactions
-                          .filter(
-                            (t) =>
-                              (selectedCategoryValue === "all" ||
-                                t.category?.toLowerCase() === selectedCategoryValue ||
-                                t.Category?.toLowerCase() === selectedCategoryValue ||
-                                t.type?.toLowerCase() === selectedCategoryValue) &&
-                              (selectedSubCategoryValue === "all" ||
-                                t.subCategory?.toLowerCase() === selectedSubCategoryValue ||
-                                t.SubCategory?.toLowerCase() === selectedSubCategoryValue ||
-                                t.type?.toLowerCase() === selectedSubCategoryValue ||
-                                t.subCategory1?.toLowerCase() === selectedSubCategoryValue ||
-                                t.SubCategory1?.toLowerCase() === selectedSubCategoryValue ||
-                                t.category?.toLowerCase() === selectedSubCategoryValue)
-                          )
+                        {displayedRows
                           .map((transaction, index) => {
                             const isEditing = editingIndex === index;
                             const t = isEditing ? editedTransaction : transaction;
@@ -1373,7 +1502,7 @@ const Datewisedaybook = () => {
                               return (
                                 <React.Fragment key={`sb-frag-${t._id || t.invoiceNo || index}`}>
                                   <tr key={`${index}-sec`} className="border-b border-gray-100 hover:bg-gray-50/80 transition-colors">
-                                    <td className="px-3 py-2 text-gray-700 border-r border-gray-100 text-xs">{t.date}</td>
+                                    <td className="px-3 py-2 text-gray-700 border-r border-gray-100 text-xs whitespace-nowrap">{t.date}{t.time && <div className="text-[10px] text-gray-500 tx-time">{t.time}</div>}</td>
                                     <td className="px-3 py-2 text-gray-700 border-r border-gray-100 text-xs">{t.invoiceNo || t.locCode}</td>
                                     <td className="px-3 py-2 text-gray-700 border-r border-gray-100 text-xs">
                                       {t.customerName || t.customer || t.name || "-"}
@@ -1495,7 +1624,7 @@ const Datewisedaybook = () => {
                                     </td>
 
                                     {showAction && (
-                                      <td rowSpan="2" className="px-3 py-2 text-center border-r border-gray-100 text-xs">
+                                      <td rowSpan="2" className="print-hide px-3 py-2 text-center border-r border-gray-100 text-xs">
                                         {isSyncing && editingIndex === index ? (
                                           <span className="text-gray-400 text-xs">Syncing…</span>
                                         ) : isEditing ? (
@@ -1520,7 +1649,7 @@ const Datewisedaybook = () => {
                                   </tr>
 
                                   <tr key={`${index}-bal`} className="border-b border-gray-100 hover:bg-gray-50/80 transition-colors">
-                                    <td className="px-3 py-2 text-gray-700 border-r border-gray-100 text-xs">{t.date}</td>
+                                    <td className="px-3 py-2 text-gray-700 border-r border-gray-100 text-xs whitespace-nowrap">{t.date}{t.time && <div className="text-[10px] text-gray-500 tx-time">{t.time}</div>}</td>
                                     <td className="px-3 py-2 text-gray-700 border-r border-gray-100 text-xs">{t.invoiceNo || t.locCode}</td>
                                     <td className="px-3 py-2 text-gray-700 border-r border-gray-100 text-xs">
                                       {t.customerName || t.customer || t.name || "-"}
@@ -1553,7 +1682,7 @@ const Datewisedaybook = () => {
                                 ).toISOString().split("T")[0]}-${index}`}
                                 className="border-b border-gray-100 hover:bg-gray-50/80 transition-colors"
                               >
-                                <td className="px-3 py-2 text-gray-700 border-r border-gray-100 text-xs">{t.date}</td>
+                                <td className="px-3 py-2 text-gray-700 border-r border-gray-100 text-xs whitespace-nowrap">{t.date}{t.time && <div className="text-[10px] text-gray-500 tx-time">{t.time}</div>}</td>
                                 <td className="px-3 py-2 text-gray-700 border-r border-gray-100 text-xs">{t.invoiceNo || t.locCode}</td>
                                 <td className="px-3 py-2 text-gray-700 border-r border-gray-100 text-xs">
                                   {t.customerName || t.customer || t.name || "-"}
@@ -1654,7 +1783,7 @@ const Datewisedaybook = () => {
                                 </td>
 
                                 {showAction && (
-                                  <td className="px-3 py-2 text-center border-r border-gray-100 text-xs">
+                                  <td className="print-hide px-3 py-2 text-center border-r border-gray-100 text-xs">
                                     {isSyncing && editingIndex === index ? (
                                       <span className="text-gray-400 text-xs">Syncing…</span>
                                     ) : isEditing ? (
@@ -1703,7 +1832,7 @@ const Datewisedaybook = () => {
                           <td className="px-3 py-2.5 text-right text-gray-900 text-xs font-bold">{Math.round(Number(totalBankAmount)).toLocaleString()}</td>
                           <td className="px-3 py-2.5 text-right text-gray-900 text-xs font-bold">{Math.round(Number(totalUpiAmount)).toLocaleString()}</td>
                           <td className="px-3 py-2.5"></td>
-                          {showAction && <td className="px-3 py-2.5"></td>}
+                          {showAction && <td className="print-hide px-3 py-2.5"></td>}
                         </tr>
                       </tfoot>
                     </table>

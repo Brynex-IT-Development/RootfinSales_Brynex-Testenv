@@ -7,6 +7,7 @@ import { logVendorActivity, getOriginatorName } from "../utils/vendorHistoryLogg
 import { updateMonthlyStockForPurchase } from "../utils/monthlyStockTracking.js";
 import { getStores, isWarehouseStore, mapLocNameToWarehouse, sameStore } from "../utils/storeResolver.js";
 import { isAdminUserId } from "../utils/adminUsers.js";
+import { sendBillsEmail, isEmailConfigured } from "../utils/emailService.js";
 
 // Same store? (backend Store collection; ignores case/spacing)
 const matchesWarehouse = (itemWarehouse, targetWarehouse) => sameStore(itemWarehouse, targetWarehouse);
@@ -778,6 +779,147 @@ const updateVendorBalance = async (vendorId, billAmount, operation = 'add') => {
 };
 
 // Helper to sync pricing (Cost Price, Selling Price, MRP) from bill items back into ItemGroup and ShoeItem
+// ─── Posting a bill's effects (stock + vendor payable) exactly once ───────────
+// A bill is "posted" in every status except draft/cancelled. Posting adds the stock
+// (direct bills only — PO/receive bills get stock at the receive stage) and the vendor
+// payable; un-posting reverses both. The bill records whether it is posted
+// (`effectsApplied`) so saving a draft and later completing it can't add stock twice.
+const isPostedStatus = (status) => {
+  const s = (status || "").toString().toLowerCase().trim();
+  return Boolean(s) && s !== "draft" && s !== "cancelled";
+};
+
+// Bills saved before `effectsApplied` existed were always posted on creation,
+// even as drafts (that was the double-stock bug), so treat a missing flag as posted.
+const billEffectsApplied = (bill) => bill?.effectsApplied !== false;
+
+// Warehouse that stock goes to: the warehouse chosen on the bill, else the
+// user's store from locCode, else the central warehouse.
+const resolveBillWarehouse = async (billData = {}, existingBill = null) => {
+  const chosen = (billData.warehouse || existingBill?.warehouse || "").toString().trim();
+  if (chosen) return chosen;
+  const userLocCode = billData.locCode || existingBill?.locCode || "";
+  if (userLocCode) {
+    const location = getStores().find((st) => String(st.locCode) === String(userLocCode));
+    if (location) return mapLocNameToWarehouse(location.name);
+  }
+  return "Warehouse";
+};
+
+// Where an already-posted bill's stock actually is (for reversals). Older bills didn't
+// record it; back then admin users' stock always went to "Warehouse".
+const postedStockWarehouse = async (bill) => {
+  if (bill?.stockWarehouse) return bill.stockWarehouse;
+  const userId = bill?.userId || "";
+  if (await isAdminUserId(userId)) return "Warehouse";
+  return resolveBillWarehouse({}, bill);
+};
+
+// direction: "add" posts the bill, "reverse" undoes it
+const applyBillEffects = async (bill, { direction, warehouseName, items, finalTotal }) => {
+  const sourceType = bill.sourceType || "direct";
+  const errors = [];
+  if (sourceType === "direct" && Array.isArray(items)) {
+    for (const item of items) {
+      const qty = parseFloat(item.quantity) || 0;
+      if (qty <= 0) continue;
+      try {
+        const fn = direction === "add" ? addItemStock : reduceItemStock;
+        const result = await fn(item.itemId, qty, warehouseName, item.itemName, item.itemGroupId, item.itemSku);
+        if (!result?.success) errors.push(`Item ${item.itemName || item.itemId}: ${result?.message || "Unknown error"}`);
+      } catch (error) {
+        errors.push(`Item ${item.itemName || item.itemId}: ${error.message}`);
+      }
+    }
+  }
+  const total = parseFloat(finalTotal) || 0;
+  if (bill.vendorId && total > 0) {
+    await updateVendorBalance(bill.vendorId, total, direction === "add" ? "add" : "subtract");
+  }
+  if (errors.length) console.warn(`⚠️ Bill ${bill.billNumber}: some stock updates failed (${direction}):`, errors);
+  console.log(`📦 Bill ${bill.billNumber}: ${direction === "add" ? "posted" : "reversed"} (${sourceType}, warehouse "${warehouseName}")`);
+};
+
+// Adjust stock for a posted bill whose items changed (posted → posted)
+const adjustPostedBillStock = async (oldItems, newItems, warehouseName) => {
+  const keyOf = (item) => item.itemId?.toString() || `${item.itemGroupId}_${item.itemName}_${item.itemSku || ""}`;
+  const oldMap = new Map();
+  (oldItems || []).forEach((item) => oldMap.set(keyOf(item), { qty: (oldMap.get(keyOf(item))?.qty || 0) + (parseFloat(item.quantity) || 0), item }));
+  const newMap = new Map();
+  (newItems || []).forEach((item) => newMap.set(keyOf(item), { qty: (newMap.get(keyOf(item))?.qty || 0) + (parseFloat(item.quantity) || 0), item }));
+
+  for (const [key, { qty: newQty, item }] of newMap.entries()) {
+    const diff = newQty - (oldMap.get(key)?.qty || 0);
+    if (diff === 0) continue;
+    try {
+      const fn = diff > 0 ? addItemStock : reduceItemStock;
+      await fn(item.itemId, Math.abs(diff), warehouseName, item.itemName, item.itemGroupId, item.itemSku);
+    } catch (error) {
+      console.error(`Error adjusting stock for ${item.itemName}:`, error);
+    }
+  }
+  for (const [key, { qty: oldQty, item }] of oldMap.entries()) {
+    if (newMap.has(key) || oldQty <= 0) continue;
+    try {
+      await reduceItemStock(item.itemId, oldQty, warehouseName, item.itemName, item.itemGroupId, item.itemSku);
+    } catch (error) {
+      console.error(`Error reducing stock for removed item ${item.itemName}:`, error);
+    }
+  }
+};
+
+// ─── Items created by a draft bill stay hidden until the bill is completed ────
+const validIds = (ids) => [...new Set((ids || []).map((x) => (x ?? "").toString()).filter((x) => mongoose.Types.ObjectId.isValid(x)))];
+
+// Items (standalone ShoeItem ids or item-group entry ids) that this save of the bill created
+const createdItemIdsFrom = (items) =>
+  validIds((Array.isArray(items) ? items : []).filter((it) => it && it.createdByBill && it.itemId).map((it) => it.itemId));
+
+// hidden = true hides the items/groups from item lists, false shows them
+const setBillItemsHidden = async (itemIds, groupIds, hidden) => {
+  const ids = validIds(itemIds);
+  const gIds = validIds(groupIds);
+  const op = hidden ? "$set" : "$unset";
+  const val = hidden ? true : "";
+  try {
+    if (ids.length) {
+      const objIds = ids.map((x) => new mongoose.Types.ObjectId(x));
+      await ShoeItem.updateMany({ _id: { $in: objIds } }, { [op]: { awaitingBill: val } });
+      await ItemGroup.updateMany(
+        { "items._id": { $in: objIds } },
+        { [op]: { "items.$[el].awaitingBill": val } },
+        { arrayFilters: [{ "el._id": { $in: objIds } }] }
+      );
+    }
+    if (gIds.length) {
+      await ItemGroup.updateMany({ _id: { $in: gIds.map((x) => new mongoose.Types.ObjectId(x)) } }, { [op]: { awaitingBill: val } });
+    }
+  } catch (error) {
+    console.error(`Error ${hidden ? "hiding" : "showing"} bill items:`, error);
+  }
+};
+
+// Remove items/groups a draft bill created that were never received (still hidden)
+const deleteUnreceivedBillItems = async (itemIds, groupIds) => {
+  const ids = validIds(itemIds).map((x) => new mongoose.Types.ObjectId(x));
+  const gIds = validIds(groupIds).map((x) => new mongoose.Types.ObjectId(x));
+  try {
+    if (ids.length) {
+      await ShoeItem.deleteMany({ _id: { $in: ids }, awaitingBill: true });
+      await ItemGroup.updateMany(
+        { "items._id": { $in: ids } },
+        { $pull: { items: { _id: { $in: ids }, awaitingBill: true } } }
+      );
+    }
+    if (gIds.length) {
+      // Only groups this bill created that are still hidden and now have no items
+      await ItemGroup.deleteMany({ _id: { $in: gIds }, awaitingBill: true, $or: [{ items: { $size: 0 } }, { items: { $exists: false } }] });
+    }
+  } catch (error) {
+    console.error("Error removing unreceived bill items:", error);
+  }
+};
+
 const syncItemPricesFromBill = async (items) => {
   if (!items || !Array.isArray(items)) return;
 
@@ -900,7 +1042,20 @@ export const createBill = async (req, res) => {
       return res.status(409).json({ message: "Bill number already exists for this user" });
     }
     
-    const bill = await Bill.create(billData);
+    // Post the bill (stock + vendor payable) only when it isn't a draft
+    const willPost = isPostedStatus(billData.status);
+    const stockWarehouse = await resolveBillWarehouse(billData);
+    const createdItemIds = createdItemIdsFrom(billData.items);
+    const createdGroupIds = validIds(billData.createdGroupIds);
+    const bill = await Bill.create({
+      ...billData,
+      effectsApplied: willPost,
+      stockWarehouse: willPost ? stockWarehouse : undefined,
+      createdItemIds,
+      createdGroupIds,
+    });
+    // New items appear on the Items page only once the bill is completed
+    await setBillItemsHidden(createdItemIds, createdGroupIds, !willPost);
 
     // Sync item pricing back to ItemGroup and ShoeItem
     if (billData.items && Array.isArray(billData.items)) {
@@ -941,136 +1096,15 @@ export const createBill = async (req, res) => {
       });
     }
     
-    // If status is "open", process the bill (add stock and update vendor balance)
-    // IMPORTANT: If bill is from Purchase Receive, stock was already added at Receive stage
-    // So we should NOT add stock again - only update vendor balance
-    console.log(`\n📋 BILL CREATION STOCK CHECK:`);
-    console.log(`   Status: "${billData.status}"`);
-    console.log(`   Final Total: ${billData.finalTotal}`);
-    console.log(`   Source Type: "${billData.sourceType || 'direct'}"`);
-    console.log(`   Items count: ${billData.items?.length || 0}`);
-    
-    // Check if there are items with quantity > 0 (more reliable than checking finalTotal)
-    const hasItemsWithQuantity = billData.items && Array.isArray(billData.items) && 
-      billData.items.some(item => parseFloat(item.quantity) > 0);
-    
-    console.log(`   Has items with quantity > 0: ${hasItemsWithQuantity}`);
-    if (billData.items && Array.isArray(billData.items)) {
-      console.log(`   Item quantities:`, billData.items.map(item => ({
-        name: item.itemName,
-        quantity: parseFloat(item.quantity) || 0,
-        itemId: item.itemId,
-        itemGroupId: item.itemGroupId
-      })));
-    }
-    
-    if ((billData.status === "open" || billData.status === "completed" || billData.status === "draft") && hasItemsWithQuantity) {
-      const sourceType = billData.sourceType || "direct";
-      console.log(`   ✅ Status is "${billData.status}" and items with quantity > 0 found, proceeding...`);
-      console.log(`   Source type: "${sourceType}"`);
-      console.log(`   Final Total: ${billData.finalTotal || 0} (may be 0, but items have quantity)`);
-      
-      // Only add stock for Direct Bills
-      // IMPORTANT: 
-      // - PO → Bill: Does NOT add stock (stock will be added when Receive is created)
-      // - PO → Receive → Bill: Does NOT add stock (already added at Receive stage)
-      // - Direct Bill: Adds stock (manual entry, no PO/Receive)
-      if (sourceType === "direct") {
-        console.log(`   ✅ Source type is "direct", will add stock...`);
-        // Determine target warehouse from billData.warehouse, user's email, or locCode
-    // Admin users (by role) always use the central warehouse regardless of locCode
-        const userId = billData.userId || "";
-        const isAdminEmail = await isAdminUserId(userId); // admin by role, not by email
-        
-        let warehouseName = billData.warehouse?.trim() || "";
-        
-        if (isAdminEmail) {
-          // Admin email always uses "Warehouse" - has access to all stores
-          warehouseName = "Warehouse";
-          console.log(`📍 Admin email detected (${userId}), using warehouse: "Warehouse" (ignoring locCode and billData.warehouse)`);
-        } else if (!warehouseName) {
-          // If warehouse not provided and not admin, determine from locCode
-          const fallbackLocations = getStores().map((st) => ({ locName: st.name, locCode: st.locCode })); // from the backend Store collection
-          
-          const userLocCode = billData.locCode || "";
-          if (userLocCode) {
-            const location = fallbackLocations.find(loc => loc.locCode === userLocCode);
-            if (location) {
-              warehouseName = mapLocNameToWarehouse(location.locName);
-              console.log(`📍 Determined warehouse from locCode ${userLocCode}: "${location.locName}" -> "${warehouseName}"`);
-            } else {
-              warehouseName = "Warehouse";
-              console.log(`⚠️ locCode ${userLocCode} not found in fallback locations, using default "Warehouse"`);
-            }
-          } else {
-            warehouseName = "Warehouse";
-            console.log(`⚠️ No warehouse or locCode provided, using default "Warehouse"`);
-          }
-        }
-        
-        console.log(`📦 Processing Direct Bill with status "open" - adding stock for items to warehouse: ${warehouseName}`);
-        
-        // Add stock for items (if any) - only to the selected warehouse
-        if (billData.items && Array.isArray(billData.items) && billData.items.length > 0) {
-        console.log(`   Found ${billData.items.length} items to process`);
-        const stockAdditionErrors = [];
-        
-        for (const item of billData.items) {
-          if (item.quantity && parseFloat(item.quantity) > 0) {
-            try {
-              console.log(`   🔍 Processing item for stock addition:`);
-              console.log(`      - Item ID: ${item.itemId}`);
-              console.log(`      - Item Name: ${item.itemName}`);
-              console.log(`      - Item Group ID: ${item.itemGroupId || 'none'}`);
-              console.log(`      - Item SKU: ${item.itemSku || 'none'}`);
-              console.log(`      - Quantity: ${item.quantity}`);
-              console.log(`      - Warehouse: ${warehouseName}`);
-              
-              const result = await addItemStock(
-                item.itemId,
-                parseFloat(item.quantity),
-                warehouseName,
-                item.itemName,
-                item.itemGroupId,
-                item.itemSku
-              );
-              if (result.success) {
-                console.log(`   ✅ Successfully added stock for ${item.itemName || item.itemId} to ${warehouseName}`);
-                if (result.type === 'group') {
-                  console.log(`      - Group: ${result.groupName}`);
-                }
-              } else {
-                const errorMsg = `Item ${item.itemName || item.itemId}: ${result.message}`;
-                console.warn(`   ⚠️ Failed to add stock: ${errorMsg}`);
-                stockAdditionErrors.push(errorMsg);
-              }
-            } catch (error) {
-              const errorMsg = `Item ${item.itemName || item.itemId}: ${error.message}`;
-              console.error(`   ❌ Error adding stock for item ${item.itemName}:`, error);
-              stockAdditionErrors.push(errorMsg);
-            }
-          }
-        }
-        
-        // If there are stock addition errors, log them but don't fail the bill creation
-        // (unlike vendor credits, bills can be created even if stock update fails)
-        if (stockAdditionErrors.length > 0) {
-          console.warn(`⚠️ Some items failed to update stock, but bill was created:`, stockAdditionErrors);
-        }
-        } else {
-          console.log(`   No items found in bill - skipping stock addition`);
-        }
-      } else if (sourceType === "from_po") {
-        console.log(`📦 Processing bill from Purchase Order - skipping stock addition (stock will be added when Receive is created)`);
-      } else if (sourceType === "from_receive") {
-        console.log(`📦 Processing bill from Purchase Receive - skipping stock addition (already added at Receive stage)`);
-      }
-      
-      // Update vendor balance (increase payables) - always do this for "open" or "completed" bills
-      if (billData.vendorId) {
-        await updateVendorBalance(billData.vendorId, billData.finalTotal, 'add');
-        console.log(`✅ Updated vendor balance - increased payables by ${billData.finalTotal}`);
-      }
+    if (willPost) {
+      await applyBillEffects(bill, {
+        direction: "add",
+        warehouseName: stockWarehouse,
+        items: billData.items,
+        finalTotal: billData.finalTotal,
+      });
+    } else {
+      console.log(`📋 Bill ${billData.billNumber} saved as draft — stock and payables not posted yet`);
     }
     
     res.status(201).json(bill);
@@ -1242,332 +1276,60 @@ export const updateBill = async (req, res) => {
     const newStatus = billData.status || oldStatus;
     const oldFinalTotal = parseFloat(existingBill.finalTotal) || 0;
     const newFinalTotal = parseFloat(billData.finalTotal) || oldFinalTotal;
-    const sourceType = billData.sourceType || existingBill.sourceType || "direct";
-    
-    // Determine target warehouse from billData.warehouse, existingBill.warehouse, user's email, or locCode
-    // Admin users (by role) always use the central warehouse regardless of locCode
-    const userId = billData.userId || existingBill.userId || "";
-    const isAdminEmail = await isAdminUserId(userId); // admin by role, not by email
-    
-    let warehouseName = billData.warehouse?.trim() || existingBill.warehouse?.trim() || "";
-    
-    if (isAdminEmail) {
-      // Admin email always uses "Warehouse" - has access to all stores
-      warehouseName = "Warehouse";
-      console.log(`📍 Admin email detected (${userId}), using warehouse: "Warehouse" (ignoring locCode and billData.warehouse)`);
-    } else if (!warehouseName) {
-      // If warehouse not provided and not admin, determine from locCode
-       const fallbackLocations = getStores().map((st) => ({ locName: st.name, locCode: st.locCode })); // from the backend Store collection
-      
-      const userLocCode = billData.locCode || existingBill.locCode || "";
-      if (userLocCode) {
-        const location = fallbackLocations.find(loc => loc.locCode === userLocCode);
-        if (location) {
-          warehouseName = mapLocNameToWarehouse(location.locName);
-          console.log(`📍 Determined warehouse from locCode ${userLocCode}: "${location.locName}" -> "${warehouseName}"`);
-        } else {
-          warehouseName = "Warehouse";
-          console.log(`⚠️ locCode ${userLocCode} not found in fallback locations, using default "Warehouse"`);
-        }
-      } else {
-        warehouseName = "Warehouse";
-        console.log(`⚠️ No warehouse or locCode provided, using default "Warehouse"`);
-      }
-    }
-    
-    console.log(`\n🔄 BILL UPDATE STARTED`);
-    console.log(`   Bill ID: ${id}`);
-    console.log(`   Old Status: "${oldStatus}"`);
-    console.log(`   New Status: "${newStatus}"`);
-    console.log(`   Old Final Total: ${oldFinalTotal}`);
-    console.log(`   New Final Total: ${newFinalTotal}`);
-    console.log(`   Source Type: ${sourceType}`);
-    console.log(`   Warehouse: ${warehouseName}`);
-    
-    // Handle status changes and reversals
-    // IMPORTANT: Only add/reduce stock for Direct Bills
-    // PO → Bill and PO → Receive → Bill should NOT affect stock
-    
-    // If changing from "open" or "completed" to "draft", reverse stock and vendor balance
-    if ((oldStatus === "open" || oldStatus === "completed") && newStatus === "draft") {
-      // Only reverse stock for Direct Bills
-      if (sourceType === "direct" && existingBill.items && Array.isArray(existingBill.items)) {
-        console.log(`📦 Reversing stock for Direct Bill (changing from open to draft)`);
-        const stockReductionErrors = [];
-        
-        for (const item of existingBill.items) {
-          if (item.quantity && parseFloat(item.quantity) > 0) {
-            try {
-              console.log(`   🔍 Processing item for stock reduction:`);
-              console.log(`      - Item ID: ${item.itemId || 'null'}`);
-              console.log(`      - Item Name: ${item.itemName || 'Unknown'}`);
-              console.log(`      - Item Group ID: ${item.itemGroupId || 'null'}`);
-              console.log(`      - Item SKU: ${item.itemSku || 'none'}`);
-              console.log(`      - Quantity: ${parseFloat(item.quantity)}`);
-              console.log(`      - Warehouse: ${warehouseName}`);
-              
-              const result = await reduceItemStock(
-                item.itemId,
-                parseFloat(item.quantity),
-                warehouseName,
-                item.itemName,
-                item.itemGroupId,
-                item.itemSku
-              );
-              
-              if (result && result.success) {
-                console.log(`   ✅ Successfully reduced stock for ${item.itemName || item.itemId}`);
-                if (result.type === 'group') {
-                  console.log(`      - Group: ${result.groupName}`);
-                }
-              } else {
-                const errorMsg = `Item ${item.itemName || item.itemId}: ${result?.message || 'Unknown error'}`;
-                console.warn(`   ⚠️ Failed to reduce stock: ${errorMsg}`);
-                stockReductionErrors.push(errorMsg);
-                
-                // If insufficient stock, try to reduce whatever is available
-                if (result?.message && result.message.includes('Insufficient stock')) {
-                  console.log(`   🔄 Attempting to reduce available stock instead...`);
-                  // This is a non-critical error for bill status changes
-                  // The bill status should still be updated even if stock can't be fully reduced
-                }
-              }
-            } catch (error) {
-              const errorMsg = `Item ${item.itemName || item.itemId}: ${error.message}`;
-              console.error(`   ❌ Error reducing stock for item ${item.itemName}:`, error);
-              stockReductionErrors.push(errorMsg);
-            }
-          } else {
-            console.log(`   ⏭️ Skipping item ${item.itemName || 'Unknown'} (quantity is 0 or invalid)`);
-          }
-        }
-        
-        if (stockReductionErrors.length > 0) {
-          console.warn(`⚠️ Some items failed to reduce stock:`, stockReductionErrors);
-          // Don't fail the entire operation, just log the errors
-          // The bill status will still be updated
-        } else {
-          console.log(`✅ All items successfully reduced from stock`);
-        }
-      } else {
-        console.log(`📦 Skipping stock reversal (bill is from ${sourceType}, stock not managed here)`);
-      }
-      
-      // Reverse vendor balance (reduce payables) - always do this
-      if (existingBill.vendorId) {
-        await updateVendorBalance(existingBill.vendorId, oldFinalTotal, 'subtract');
-      }
-    }
-    
-    // If changing from "draft" to "open" or "completed", process the bill (add stock and update vendor balance)
-    if (oldStatus === "draft" && (newStatus === "open" || newStatus === "completed")) {
-      console.log(`\n📋 BILL STATUS CHANGE DETECTED: draft -> ${newStatus}`);
-      console.log(`   Bill ID: ${id}`);
-      console.log(`   Source Type: ${sourceType}`);
-      console.log(`   Warehouse: ${warehouseName}`);
-      console.log(`   Final Total: ${newFinalTotal}`);
-      console.log(`   Status comparison: oldStatus="${oldStatus}" === "draft": ${oldStatus === "draft"}`);
-      console.log(`   Status comparison: newStatus="${newStatus}" in ["open","completed"]: ${["open","completed"].includes(newStatus)}`);
-      
-      // Only add stock for Direct Bills
-      if (sourceType === "direct") {
-        const itemsToProcess = billData.items || existingBill.items || [];
-        console.log(`   Items to process: ${itemsToProcess.length}`);
-        
-        // Check if there are items with quantity > 0
-        const hasItemsWithQuantity = Array.isArray(itemsToProcess) && 
-          itemsToProcess.some(item => parseFloat(item.quantity) > 0);
-        
-        console.log(`   Has items with quantity > 0: ${hasItemsWithQuantity}`);
-        
-        if (hasItemsWithQuantity && Array.isArray(itemsToProcess) && itemsToProcess.length > 0) {
-          console.log(`📦 Adding stock for Direct Bill (changing from draft to open)`);
-          const stockAdditionErrors = [];
-          
-          for (const item of itemsToProcess) {
-            const itemQuantity = parseFloat(item.quantity) || 0;
-            if (itemQuantity > 0) {
-              try {
-                console.log(`   🔍 Processing item for stock addition:`);
-                console.log(`      - Item ID: ${item.itemId || 'null'}`);
-                console.log(`      - Item Name: ${item.itemName || 'Unknown'}`);
-                console.log(`      - Item Group ID: ${item.itemGroupId || 'null'}`);
-                console.log(`      - Item SKU: ${item.itemSku || 'none'}`);
-                console.log(`      - Quantity: ${itemQuantity}`);
-                console.log(`      - Warehouse: ${warehouseName}`);
-                
-                const result = await addItemStock(
-                  item.itemId,
-                  itemQuantity,
-                  warehouseName,
-                  item.itemName,
-                  item.itemGroupId,
-                  item.itemSku
-                );
-                
-                if (result && result.success) {
-                  console.log(`   ✅ Successfully added stock for ${item.itemName || item.itemId}`);
-                  if (result.type === 'group') {
-                    console.log(`      - Group: ${result.groupName}`);
-                  }
-                } else {
-                  const errorMsg = `Item ${item.itemName || item.itemId}: ${result?.message || 'Unknown error'}`;
-                  console.warn(`   ⚠️ Failed to add stock: ${errorMsg}`);
-                  stockAdditionErrors.push(errorMsg);
-                }
-              } catch (error) {
-                const errorMsg = `Item ${item.itemName || item.itemId}: ${error.message}`;
-                console.error(`   ❌ Error adding stock for item ${item.itemName}:`, error);
-                stockAdditionErrors.push(errorMsg);
-              }
-            } else {
-              console.log(`   ⏭️ Skipping item ${item.itemName || 'Unknown'} (quantity is 0 or invalid)`);
-            }
-          }
-          
-          if (stockAdditionErrors.length > 0) {
-            console.warn(`⚠️ Some items failed to update stock:`, stockAdditionErrors);
-          } else {
-            console.log(`✅ All items successfully added to stock`);
-          }
-        } else {
-          console.log(`📦 Skipping stock addition (no items with quantity > 0)`);
-        }
-      } else {
-        console.log(`📦 Skipping stock addition (bill is from ${sourceType}, stock not managed here)`);
-      }
-      
-      // Update vendor balance - only if finalTotal > 0
+    const wasPosted = billEffectsApplied(existingBill);
+    const willPost = isPostedStatus(newStatus);
+    // Never let the client overwrite the posting bookkeeping
+    delete billData.effectsApplied;
+    delete billData.stockWarehouse;
+
+    // Items this bill created (earlier saves + this one). Ones dropped from a draft
+    // bill were never received, so they are removed.
+    const lineItemIds = Array.isArray(billData.items) ? validIds(billData.items.map((it) => it?.itemId)) : null;
+    const allCreatedIds = validIds([...(existingBill.createdItemIds || []), ...createdItemIdsFrom(billData.items)]);
+    const createdItemIds = lineItemIds ? allCreatedIds.filter((x) => lineItemIds.includes(x)) : allCreatedIds;
+    const droppedItemIds = allCreatedIds.filter((x) => !createdItemIds.includes(x));
+    const createdGroupIds = validIds([...(existingBill.createdGroupIds || []), ...(billData.createdGroupIds || [])]);
+    delete billData.createdGroupIds;
+    billData.createdItemIds = createdItemIds;
+    billData.createdGroupIds = createdGroupIds;
+
+    console.log(`\n🔄 BILL UPDATE ${existingBill.billNumber}: "${oldStatus}" -> "${newStatus}" (posted: ${wasPosted} -> ${willPost})`);
+
+    if (wasPosted && !willPost) {
+      // e.g. completed -> draft: take the stock and payable back out
+      await applyBillEffects(existingBill, {
+        direction: "reverse",
+        warehouseName: await postedStockWarehouse(existingBill),
+        items: existingBill.items,
+        finalTotal: oldFinalTotal,
+      });
+      billData.effectsApplied = false;
+      billData.stockWarehouse = null;
+    } else if (!wasPosted && willPost) {
+      // e.g. draft -> completed: post it now (first and only time)
+      const warehouseName = await resolveBillWarehouse(billData, existingBill);
+      await applyBillEffects({ ...existingBill.toObject(), ...billData }, {
+        direction: "add",
+        warehouseName,
+        items: billData.items || existingBill.items,
+        finalTotal: newFinalTotal,
+      });
+      billData.effectsApplied = true;
+      billData.stockWarehouse = warehouseName;
+    } else if (wasPosted && willPost) {
+      // Still posted: apply only what changed
       const vendorId = billData.vendorId || existingBill.vendorId;
-      if (vendorId && newFinalTotal > 0) {
-        console.log(`💰 Updating vendor balance: adding ${newFinalTotal}`);
-        await updateVendorBalance(vendorId, newFinalTotal, 'add');
-        console.log(`✅ Vendor balance updated`);
-      } else if (vendorId && newFinalTotal === 0) {
-        console.log(`💰 Skipping vendor balance update (finalTotal is 0)`);
-      } else {
-        console.log(`💰 Skipping vendor balance update (no vendorId)`);
+      if (vendorId && oldFinalTotal !== newFinalTotal) {
+        const difference = newFinalTotal - oldFinalTotal;
+        await updateVendorBalance(vendorId, Math.abs(difference), difference > 0 ? "add" : "subtract");
       }
-      console.log(`=== END BILL STATUS CHANGE ===\n`);
-    }
-    
-    // If status remains "open" or "completed" (or changes between them), handle item quantity changes
-    if ((oldStatus === "open" || oldStatus === "completed") && (newStatus === "open" || newStatus === "completed")) {
-      // Adjust vendor balance if total changed
-      if (oldFinalTotal !== newFinalTotal) {
-      const difference = newFinalTotal - oldFinalTotal;
-      const vendorId = billData.vendorId || existingBill.vendorId;
-      if (vendorId) {
-        if (difference > 0) {
-          // Bill increased
-          await updateVendorBalance(vendorId, difference, 'add');
-        } else {
-          // Bill decreased
-          await updateVendorBalance(vendorId, Math.abs(difference), 'subtract');
-        }
-        }
+      const sourceType = billData.sourceType || existingBill.sourceType || "direct";
+      const stockWarehouse = await postedStockWarehouse(existingBill);
+      if (sourceType === "direct" && Array.isArray(billData.items)) {
+        await adjustPostedBillStock(existingBill.items, billData.items, stockWarehouse);
       }
-      
-      // Handle stock changes if items changed (only for Direct Bills)
-      if (sourceType === "direct") {
-        const oldItems = existingBill.items || [];
-        const newItems = billData.items || [];
-        
-        console.log(`📦 Bill status remains "${newStatus}" - checking for item quantity changes...`);
-        console.log(`   Old items count: ${oldItems.length}, New items count: ${newItems.length}`);
-        
-        // Create maps for easier comparison
-        const oldItemsMap = new Map();
-        oldItems.forEach(item => {
-          const key = item.itemId?.toString() || `${item.itemGroupId}_${item.itemName}_${item.itemSku || ''}`;
-          oldItemsMap.set(key, parseFloat(item.quantity) || 0);
-        });
-        
-        const newItemsMap = new Map();
-        newItems.forEach(item => {
-          const key = item.itemId?.toString() || `${item.itemGroupId}_${item.itemName}_${item.itemSku || ''}`;
-          newItemsMap.set(key, {
-            quantity: parseFloat(item.quantity) || 0,
-            itemId: item.itemId,
-            itemName: item.itemName,
-            itemGroupId: item.itemGroupId,
-            itemSku: item.itemSku
-          });
-        });
-        
-        // Process all items - add for new/increased, subtract for removed/decreased
-        for (const [key, newItemData] of newItemsMap.entries()) {
-          const oldQty = oldItemsMap.get(key) || 0;
-          const newQty = newItemData.quantity;
-          const qtyDiff = newQty - oldQty;
-          
-          if (qtyDiff !== 0) {
-            console.log(`   📊 Item "${newItemData.itemName || key}": ${oldQty} -> ${newQty} (diff: ${qtyDiff > 0 ? '+' : ''}${qtyDiff})`);
-            
-            if (qtyDiff > 0) {
-              // Quantity increased - add stock
-              try {
-                await addItemStock(
-                  newItemData.itemId,
-                  qtyDiff,
-                  warehouseName,
-                  newItemData.itemName,
-                  newItemData.itemGroupId,
-                  newItemData.itemSku
-                );
-                console.log(`   ✅ Added ${qtyDiff} to stock for "${newItemData.itemName || key}"`);
-              } catch (error) {
-                console.error(`   ❌ Error adding stock for item ${newItemData.itemName}:`, error);
-              }
-            } else {
-              // Quantity decreased - subtract stock
-              try {
-                await reduceItemStock(
-                  newItemData.itemId,
-                  Math.abs(qtyDiff),
-                  warehouseName,
-                  newItemData.itemName,
-                  newItemData.itemGroupId,
-                  newItemData.itemSku
-                );
-                console.log(`   ✅ Subtracted ${Math.abs(qtyDiff)} from stock for "${newItemData.itemName || key}"`);
-              } catch (error) {
-                console.error(`   ❌ Error reducing stock for item ${newItemData.itemName}:`, error);
-              }
-            }
-          }
-        }
-        
-        // Handle items that were removed (in old but not in new)
-        for (const [key, oldQty] of oldItemsMap.entries()) {
-          if (!newItemsMap.has(key) && oldQty > 0) {
-            // Item was removed - subtract its quantity
-            const oldItem = oldItems.find(item => {
-              const itemKey = item.itemId?.toString() || `${item.itemGroupId}_${item.itemName}_${item.itemSku || ''}`;
-              return itemKey === key;
-            });
-            
-            if (oldItem) {
-              console.log(`   📊 Item "${oldItem.itemName || key}" was removed (qty: ${oldQty})`);
-              try {
-                await reduceItemStock(
-                  oldItem.itemId,
-                  oldQty,
-                  warehouseName,
-                  oldItem.itemName,
-                  oldItem.itemGroupId,
-                  oldItem.itemSku
-                );
-                console.log(`   ✅ Subtracted ${oldQty} from stock for removed item "${oldItem.itemName || key}"`);
-              } catch (error) {
-                console.error(`   ❌ Error reducing stock for removed item ${oldItem.itemName}:`, error);
-              }
-            }
-          }
-        }
-      } else {
-        console.log(`📦 Skipping stock adjustment (bill is from ${sourceType}, stock not managed here)`);
-      }
+      billData.effectsApplied = true;
+      billData.stockWarehouse = stockWarehouse;
     }
     
     const bill = await Bill.findByIdAndUpdate(
@@ -1578,6 +1340,12 @@ export const updateBill = async (req, res) => {
     
     if (!bill) {
       return res.status(404).json({ message: "Bill not found" });
+    }
+
+    // Show the bill's new items once it's completed; hide them again while it's a draft
+    await setBillItemsHidden(createdItemIds, createdGroupIds, !willPost);
+    if (!willPost && droppedItemIds.length) {
+      await deleteUnreceivedBillItems(droppedItemIds, []);
     }
 
     // Sync item pricing back to ItemGroup and ShoeItem
@@ -1652,40 +1420,19 @@ export const deleteBill = async (req, res) => {
       return res.status(404).json({ message: "Bill not found" });
     }
     
-    // If bill was "open" or "completed", reverse stock and vendor balance
-    if (bill.status === "open" || bill.status === "completed") {
-      const finalTotal = parseFloat(bill.finalTotal) || 0;
-      const warehouseName = bill.warehouse?.trim() || "Warehouse";
-      const sourceType = bill.sourceType || "direct";
-      
-      // Only reverse stock for Direct Bills
-      // PO → Bill and PO → Receive → Bill should NOT affect stock
-      if (sourceType === "direct" && bill.items && Array.isArray(bill.items)) {
-        console.log(`📦 Reversing stock for Direct Bill (deleting open bill)`);
-        for (const item of bill.items) {
-          if (item.quantity && parseFloat(item.quantity) > 0) {
-            try {
-              await reduceItemStock(
-                item.itemId,
-                parseFloat(item.quantity),
-                warehouseName,
-                item.itemName,
-                item.itemGroupId,
-                item.itemSku
-              );
-            } catch (error) {
-              console.error(`Error reversing stock for item ${item.itemName}:`, error);
-            }
-          }
-        }
-      } else {
-        console.log(`📦 Skipping stock reversal (bill is from ${sourceType}, stock not managed here)`);
-      }
-      
-      // Reverse vendor balance (reduce payables) - always do this
-      if (bill.vendorId) {
-        await updateVendorBalance(bill.vendorId, finalTotal, 'subtract');
-      }
+    // A draft's new items were never received — remove them with the bill
+    if (!billEffectsApplied(bill)) {
+      await deleteUnreceivedBillItems(bill.createdItemIds, bill.createdGroupIds);
+    }
+
+    // Reverse the stock and payable only if this bill had posted them
+    if (billEffectsApplied(bill)) {
+      await applyBillEffects(bill, {
+        direction: "reverse",
+        warehouseName: await postedStockWarehouse(bill),
+        items: bill.items,
+        finalTotal: bill.finalTotal,
+      });
     }
     
     const deletedBill = await Bill.findByIdAndDelete(id);
@@ -2129,3 +1876,42 @@ export const convertPurchaseReceiveToBill = async (req, res) => {
   }
 };
 
+
+
+// Email selected bills: POST /purchase/bills/email { billIds: [], to: "a@x.com, b@y.com", subject?, message? }
+export const emailBills = async (req, res) => {
+  try {
+    const { billIds, to, subject, message } = req.body || {};
+    if (!isEmailConfigured()) {
+      return res.status(503).json({
+        message: "Email is not set up on the server. Add EMAIL_USER and EMAIL_PASSWORD (and optionally EMAIL_SERVICE) to the backend .env and restart it.",
+        code: "EMAIL_NOT_CONFIGURED",
+      });
+    }
+    const ids = (Array.isArray(billIds) ? billIds : []).filter((x) => mongoose.Types.ObjectId.isValid(x));
+    if (ids.length === 0) return res.status(400).json({ message: "Select at least one bill." });
+    if (ids.length > 50) return res.status(400).json({ message: "You can email up to 50 bills at a time." });
+
+    const recipients = String(to || "")
+      .split(/[,;\s]+/)
+      .map((e) => e.trim())
+      .filter(Boolean);
+    const emailRe = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+    if (recipients.length === 0 || recipients.some((e) => !emailRe.test(e))) {
+      return res.status(400).json({ message: "Enter valid recipient email address(es), separated by commas." });
+    }
+    if (recipients.length > 10) return res.status(400).json({ message: "You can send to up to 10 recipients at a time." });
+
+    const bills = await Bill.find({ _id: { $in: ids } }).lean();
+    if (bills.length === 0) return res.status(404).json({ message: "Bills not found." });
+
+    const finalSubject =
+      (subject && String(subject).trim().slice(0, 200)) ||
+      (bills.length === 1 ? `Bill ${bills[0].billNumber}` : `${bills.length} Bills`);
+    await sendBillsEmail({ to: recipients, subject: finalSubject, message: String(message || "").slice(0, 5000), bills });
+    return res.status(200).json({ message: `Emailed ${bills.length} bill(s) to ${recipients.join(", ")}.` });
+  } catch (error) {
+    console.error("Email bills error:", error);
+    return res.status(500).json({ message: `Could not send the email: ${error.message}` });
+  }
+};

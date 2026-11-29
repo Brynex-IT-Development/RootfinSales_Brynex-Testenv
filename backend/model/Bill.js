@@ -95,6 +95,17 @@ const billSchema = new mongoose.Schema(
     
     // Status
     status: { type: String, default: "draft" }, // "draft", "sent", "paid", "cancelled"
+
+    // Whether this bill's stock (direct bills) and vendor payable have been posted.
+    // Drafts are not posted; any other status is. Missing on bills created before this
+    // field existed — those were always posted when created (even drafts).
+    effectsApplied: { type: Boolean },
+    // Warehouse the stock was actually added to, so a reversal takes it from the same place
+    stockWarehouse: { type: String },
+    // Items / item groups this bill created. While the bill is a draft they are hidden
+    // from item lists (awaitingBill); completing the bill shows them.
+    createdItemIds: { type: [String], default: undefined },
+    createdGroupIds: { type: [String], default: undefined },
   },
   { timestamps: true }
 );

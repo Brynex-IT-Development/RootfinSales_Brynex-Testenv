@@ -5,7 +5,7 @@ import baseUrl from "../api/api";
 import { fetchActiveStores, findStore } from "../utils/storeService";
 import { useSidebar } from "../hooks/useSidebar.js";
 import dataCache from "../utils/cache";
-import { Plus, Search, Calendar, RotateCcw, FileText, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight } from "lucide-react";
+import { Plus, Search, Calendar, RotateCcw, FileText, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Edit } from "lucide-react";
 
 import AppSelect from "../components/AppSelect.jsx";
 import { isAdminOrSuperAdmin } from "../utils/roleUtils";
@@ -446,6 +446,7 @@ const SalesInvoices = () => {
                       <th className="px-3.5 py-3 text-right whitespace-nowrap">INVOICE AMOUNT</th>
                       <th className="px-3.5 py-3 text-right whitespace-nowrap">BALANCE</th>
                       <th className="px-3.5 py-3 text-left whitespace-nowrap">BRANCH</th>
+                      {isAdmin && <th className="px-3.5 py-3 text-center whitespace-nowrap">ACTION</th>}
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#EFEFEF] text-[13px] text-[#212121]">
@@ -495,6 +496,17 @@ const SalesInvoices = () => {
                           ₹0.00
                         </td>
                         <td className="px-3.5 py-3 text-[#4A4A4A]">{invoice.branch || "-"}</td>
+                        {isAdmin && (
+                          <td className="px-3.5 py-3 text-center border-l border-[#F3F3F3]">
+                            <Link
+                              to={`/sales/invoices/${invoice._id || invoice.id}/edit`}
+                              className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#212121] border-b border-[#212121] pb-0.5 hover:text-[#F2572B] hover:border-[#F2572B] transition-colors"
+                            >
+                              <Edit size={12} />
+                              <span>Edit</span>
+                            </Link>
+                          </td>
+                        )}
                       </tr>
                     ))}
                   </tbody>

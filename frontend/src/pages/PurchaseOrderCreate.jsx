@@ -11,7 +11,7 @@ import useSidebar from "../hooks/useSidebar";
 import Breadcrumbs from "../components/Breadcrumbs.jsx";
 
 import AppSelect from "../components/AppSelect.jsx";
-import { getActiveStores } from "../utils/storeService";
+import { useActiveStores, storeNameOptions, findStore, getWarehouseStore } from "../utils/storeService";
 const Label = ({ children, required = false }) => (
   <span className="rf-field-label">
     {children}
@@ -1045,15 +1045,23 @@ const PurchaseOrderCreate = () => {
   const [savedDeliveryAddress, setSavedDeliveryAddress] = useState(null); // Store delivery address from order
   const [selectedVendor, setSelectedVendor] = useState(null);
   const [branch, setBranch] = useState("Warehouse");
+  // Stores come from the backend (and refresh when a new branch is added)
+  const { stores: backendStores } = useActiveStores();
+  // Delivery address: deliver to one of our branches (its address) or to a customer address
+  const [deliveryTo, setDeliveryTo] = useState("warehouse");
+  const [deliveryBranch, setDeliveryBranch] = useState(""); // "" = same as Branch
+  // New orders deliver to the branch's address by default; edits keep their saved address
+  const [useBranchAddress, setUseBranchAddress] = useState(!isEditMode);
   const [orderNumber, setOrderNumber] = useState("");
   const [orderNumberLoading, setOrderNumberLoading] = useState(false);
   const [referenceNumber, setReferenceNumber] = useState("");
+  // Dates are kept as yyyy-mm-dd (what <input type="date"> uses)
   const [date, setDate] = useState(() => {
     const today = new Date();
     const day = String(today.getDate()).padStart(2, "0");
     const month = String(today.getMonth() + 1).padStart(2, "0");
     const year = today.getFullYear();
-    return `${day}/${month}/${year}`;
+    return `${year}-${month}-${day}`;
   });
   const [deliveryDate, setDeliveryDate] = useState("");
   const [paymentTerms, setPaymentTerms] = useState("Due on Receipt");
@@ -1188,9 +1196,10 @@ const PurchaseOrderCreate = () => {
     "At Line Item Level and at Transaction Level",
   ];
 
-  // Store options come from the backend store list
-  const branchOptions = getActiveStores().map((st) => st.locName).filter(Boolean);
-  const warehouseSelectOptions = ["Select a warehouse", ...branchOptions];
+  // Store options come from the backend store list (keeps a saved value that's no longer listed)
+  const branchOptions = storeNameOptions(backendStores, branch);
+  const effectiveDeliveryBranch = deliveryBranch || branch;
+  const deliveryBranchOptions = storeNameOptions(backendStores, effectiveDeliveryBranch);
   const paymentTermOptions = ["Due on Receipt", "Net 7", "Net 15", "Net 30", "Net 60"];
   const shipmentPreferenceOptions = [
     "Choose the shipment preference or type to add",
@@ -1221,6 +1230,23 @@ const PurchaseOrderCreate = () => {
   const [attachments, setAttachments] = useState([]);
 
   const selectedAddress = addresses.find((addr) => addr && (addr._id || addr.id) === selectedAddressId) || (addresses.length > 0 ? addresses[0] : null);
+
+  // Once stores load, spell the branch exactly like the backend store
+  // (e.g. the default "Warehouse" -> the warehouse store's real name)
+  useEffect(() => {
+    if (!backendStores?.length) return;
+    const match = findStore(branch, backendStores) ||
+      (branch === "Warehouse" ? getWarehouseStore(backendStores) : null);
+    if (match?.locName && match.locName !== branch) setBranch(match.locName);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [backendStores, branch]);
+
+  // Delivering to a branch uses that branch's address (from Manage Stores) when it has one
+  const deliveryStore = deliveryTo === "warehouse" ? findStore(effectiveDeliveryBranch, backendStores) : null;
+  const branchDeliveryAddress = deliveryStore && (deliveryStore.address || deliveryStore.phone)
+    ? { attention: deliveryStore.locName, street1: deliveryStore.address || "", phone: deliveryStore.phone || "" }
+    : null;
+  const deliveryAddressToUse = useBranchAddress && branchDeliveryAddress ? branchDeliveryAddress : selectedAddress;
 
   // Fetch addresses from backend on mount
   useEffect(() => {
@@ -1339,14 +1365,15 @@ const PurchaseOrderCreate = () => {
         }
         const order = await response.json();
 
-        // Format date from Date object to dd/MM/yyyy
+        // Format a saved date as yyyy-mm-dd for the date picker
         const formatDateForInput = (dateValue) => {
           if (!dateValue) return "";
           const d = new Date(dateValue);
+          if (isNaN(d.getTime())) return "";
           const day = String(d.getDate()).padStart(2, "0");
           const month = String(d.getMonth() + 1).padStart(2, "0");
           const year = d.getFullYear();
-          return `${day}/${month}/${year}`;
+          return `${year}-${month}-${day}`;
         };
 
         // Pre-fill form fields
@@ -1499,6 +1526,7 @@ const PurchaseOrderCreate = () => {
 
   const handleSelectAddress = (addressId) => {
     setSelectedAddressId(addressId);
+    setUseBranchAddress(false);
     setShowAddressModal(false);
   };
 
@@ -1538,6 +1566,7 @@ const PurchaseOrderCreate = () => {
 
       setAddresses([...addresses, transformedAddress]);
       setSelectedAddressId(transformedAddress.id);
+      setUseBranchAddress(false);
       setNewAddress({
         attention: "",
         street1: "",
@@ -1831,13 +1860,7 @@ const PurchaseOrderCreate = () => {
           // Recalculate GST for this row whenever quantity, rate, tax, or discount changes
           // IMPORTANT: Always recalculate GST when any field changes to ensure totals are updated
           const allTaxOptions = [...taxOptions, ...nonTaxableOptions];
-          const useLineDiscount = discountType === "At Line Item Level" || discountType === "At Line Item Level and at Transaction Level";
-          const discountConfig = {
-            value: discount.value,
-            type: discount.type,
-            applyAfterTax: applyDiscountAfterTax,
-            useLineDiscount: useLineDiscount,
-          };
+          const discountConfig = buildDiscountConfig(tableRows.map((r) => (r.id === updated.id ? updated : r)));
           
           // Always recalculate GST with the updated row data (especially important when tax changes)
           const gstCalculation = calculateGSTLineItem(updated, discountConfig, allTaxOptions);
@@ -1892,6 +1915,22 @@ const PurchaseOrderCreate = () => {
    * @param {Array} allTaxOptions - Combined tax options and non-taxable options
    * @returns {Object} Calculated GST values
    */
+  // Discount settings used by every line calculation. A ₹ transaction discount is spread
+  // across the rows in proportion to their amounts (fixedRatio), so it reduces the
+  // taxable amount like a % discount does.
+  const buildDiscountConfig = (rows) => {
+    const useLineDiscount = discountType === "At Line Item Level" || discountType === "At Line Item Level and at Transaction Level";
+    const totalBase = (rows || []).reduce((sum, r) => sum + (parseFloat(r.quantity) || 0) * (parseFloat(r.rate) || 0), 0);
+    const value = parseFloat(discount.value) || 0;
+    return {
+      value: discount.value,
+      type: discount.type,
+      applyAfterTax: applyDiscountAfterTax,
+      useLineDiscount,
+      fixedRatio: discount.type !== "%" && totalBase > 0 ? Math.min(1, Math.max(0, value) / totalBase) : 0,
+    };
+  };
+
   const calculateGSTLineItem = (row, discountConfig, allTaxOptions) => {
     // 1️⃣ Base Amount
     const quantity = parseFloat(row.quantity) || 0;
@@ -1985,16 +2024,14 @@ const PurchaseOrderCreate = () => {
       }
       discountedAmount = Math.max(0, discountedAmount);
       amountForTaxCalculation = discountedAmount;
-    } else if (!useLineDiscount && !discountConfig.applyAfterTax && discountConfig.value && parseFloat(discountConfig.value) > 0) {
-      // Apply transaction-level discount (for "At Transaction Level")
-      if (discountConfig.type === "%") {
-        const discountPercent = parseFloat(discountConfig.value);
-        discountedAmount = baseAmount - (baseAmount * discountPercent / 100);
-      } else {
-        // Fixed amount discount (₹) - Note: For line-level, we'd need to distribute this
-        discountedAmount = baseAmount;
-      }
-      discountedAmount = Math.max(0, discountedAmount);
+    } else if (!discountConfig.useLineDiscount && !discountConfig.applyAfterTax && discountConfig.value && parseFloat(discountConfig.value) > 0) {
+      // Transaction-level discount ("At Transaction Level" only — in the combined mode the
+      // transaction discount is applied once on the total, not again inside each line).
+      // Tax is charged on the discounted amount; ₹ discounts are spread by fixedRatio.
+      const ratio = discountConfig.type === "%"
+        ? Math.min(100, Math.max(0, parseFloat(discountConfig.value))) / 100
+        : (discountConfig.fixedRatio || 0);
+      discountedAmount = Math.max(0, baseAmount * (1 - ratio));
       amountForTaxCalculation = discountedAmount;
     } else {
       // Apply after tax: tax calculated on base amount
@@ -2044,13 +2081,7 @@ const PurchaseOrderCreate = () => {
   // the totals are automatically recalculated with the new tax values
   const calculateTotals = () => {
     const allTaxOptions = [...taxOptions, ...nonTaxableOptions];
-    const useLineDiscount = discountType === "At Line Item Level" || discountType === "At Line Item Level and at Transaction Level";
-    const discountConfig = {
-      value: discount.value,
-      type: discount.type,
-      applyAfterTax: applyDiscountAfterTax,
-      useLineDiscount: useLineDiscount, // Flag to indicate if line-item discounts should be used
-    };
+    const discountConfig = buildDiscountConfig(tableRows);
 
     // Recalculate all rows to ensure they're up to date
     // This ensures that when tax changes in any row, the totals are recalculated correctly
@@ -2071,7 +2102,9 @@ const PurchaseOrderCreate = () => {
     
     // Subtotal = sum of all baseAmount or discountedAmount (depending on discount timing)
     let subTotal = 0;
-    if (applyDiscountAfterTax) {
+    if (applyDiscountAfterTax || discountType === "At Transaction Level") {
+      // Sub Total is the amount before the transaction discount; the discount is shown
+      // on its own line and taken off the total (it no longer changes as you type it)
       // If discount applies after tax, subtotal is sum of baseAmount
       subTotal = recalculatedRows.reduce((sum, row) => {
         return sum + (parseFloat(row.baseAmount) || 0);
@@ -2185,10 +2218,14 @@ const PurchaseOrderCreate = () => {
         transactionDiscountAmount = 0;
       } else {
         // Discount applied before tax - calculate now
-        if (discount.type === "%") {
-          transactionDiscountAmount = (discountBase * parseFloat(discount.value)) / 100;
+        if (discountType === "At Transaction Level") {
+          // Exactly what was taken off the lines (works for % and ₹, no rounding gaps)
+          const sumDiscounted = recalculatedRows.reduce((sum, row) => sum + (parseFloat(row.discountedAmount) || 0), 0);
+          transactionDiscountAmount = Math.max(0, parseFloat((discountBase - sumDiscounted).toFixed(2)));
+        } else if (discount.type === "%") {
+          transactionDiscountAmount = (discountBase * Math.min(100, parseFloat(discount.value))) / 100;
         } else {
-          transactionDiscountAmount = parseFloat(discount.value) || 0;
+          transactionDiscountAmount = Math.min(discountBase, parseFloat(discount.value) || 0);
         }
       }
     }
@@ -2291,9 +2328,9 @@ const PurchaseOrderCreate = () => {
     // Recalculate transaction discount if applied after tax
     if (hasTransactionDiscount && discount.value && parseFloat(discount.value) > 0 && applyDiscountAfterTax) {
       if (discount.type === "%") {
-        transactionDiscountAmount = ((subTotal + totalTax) * parseFloat(discount.value)) / 100;
+        transactionDiscountAmount = ((subTotal + totalTax) * Math.min(100, parseFloat(discount.value))) / 100;
       } else {
-        transactionDiscountAmount = parseFloat(discount.value) || 0;
+        transactionDiscountAmount = Math.min(subTotal + totalTax, parseFloat(discount.value) || 0);
       }
     }
     
@@ -2318,6 +2355,9 @@ const PurchaseOrderCreate = () => {
         if (applyDiscountAfterTax) {
           // Discount applied after tax: TDS base = subtotal (discount not applied to subtotal yet)
           baseAmountForTds = subTotal;
+        } else if (discountType === "At Transaction Level") {
+          // Sub Total is before the discount here, so take the discount off for TDS
+          baseAmountForTds = Math.max(0, subTotal - transactionDiscountAmount);
         } else {
           // Discount applied before tax: subtotal already includes discount
           // TDS base = discounted subtotal
@@ -2349,6 +2389,10 @@ const PurchaseOrderCreate = () => {
         const subtotalAfterTransactionDiscount = subTotal - transactionDiscountAmount;
         finalTotal = subtotalAfterTransactionDiscount + totalTax - tdsTcsAmount + adjustmentAmount;
       }
+    } else if (discountType === "At Transaction Level") {
+      // Sub Total (before discount) - discount + tax (tax already on the discounted amount
+      // when the discount is before tax). Previously a ₹ discount was never subtracted.
+      finalTotal = subTotal - transactionDiscountAmount + totalTax - tdsTcsAmount + adjustmentAmount;
     } else if (applyDiscountAfterTax) {
       // Discount applied after tax: subtotal + tax - discount - tds/tcs + adjustment
       finalTotal = subTotal + totalTax - discountAmount - tdsTcsAmount + adjustmentAmount;
@@ -2359,6 +2403,7 @@ const PurchaseOrderCreate = () => {
     }
 
     return {
+      rows: recalculatedRows,
       subTotal: subTotal.toFixed(2),
       discountAmount: discountAmount.toFixed(2),
       taxBreakdown: finalTaxBreakdown, // Use recalculated tax breakdown if transaction discount was applied before tax
@@ -2375,13 +2420,7 @@ const PurchaseOrderCreate = () => {
     if (tableRows.length === 0) return;
     
     const allTaxOptions = [...taxOptions, ...nonTaxableOptions];
-    const useLineDiscount = discountType === "At Line Item Level" || discountType === "At Line Item Level and at Transaction Level";
-    const discountConfig = {
-      value: discount.value,
-      type: discount.type,
-      applyAfterTax: applyDiscountAfterTax,
-      useLineDiscount: useLineDiscount,
-    };
+    const discountConfig = buildDiscountConfig(tableRows);
 
     setTableRows(prevRows => 
       prevRows.map(row => {
@@ -2421,7 +2460,7 @@ const PurchaseOrderCreate = () => {
         return;
       }
 
-      // Convert date from dd/MM/yyyy to Date object
+      // Dates come from the date pickers as yyyy-mm-dd (older dd/mm/yyyy still understood)
       const parseDate = (dateStr) => {
         if (!dateStr) return null;
         const parts = dateStr.split("/");
@@ -2433,9 +2472,24 @@ const PurchaseOrderCreate = () => {
 
       const dateObj = parseDate(date);
       const deliveryDateObj = deliveryDate ? parseDate(deliveryDate) : null;
+      if (!dateObj || isNaN(dateObj.getTime())) {
+        alert("Please pick a valid Date.");
+        setSaving(false);
+        return;
+      }
+      if (deliveryDateObj && isNaN(deliveryDateObj.getTime())) {
+        alert("Please pick a valid Delivery Date.");
+        setSaving(false);
+        return;
+      }
+      if (deliveryDateObj && deliveryDateObj < dateObj) {
+        alert("Delivery Date can't be before the purchase order Date.");
+        setSaving(false);
+        return;
+      }
 
-      // Prepare items array
-      const items = tableRows.map(row => ({
+      // Prepare items array (from the freshly recalculated rows so line amounts match the totals)
+      const items = (totals.rows || tableRows).map(row => ({
         itemId: row.itemData?._id || null,
         itemName: row.itemData?.itemName || row.item || "",
         itemSku: row.itemData?.sku || row.itemData?.itemSku || "", // Include SKU for better matching
@@ -2466,16 +2520,16 @@ const PurchaseOrderCreate = () => {
         lineDiscountAccount: row.lineDiscountAccount || "",
       }));
 
-      // Format delivery address from selectedAddress
-      const deliveryAddress = selectedAddress ? {
-        attention: selectedAddress.attention || "",
-        street1: selectedAddress.street1 || selectedAddress.street || "",
-        street2: selectedAddress.street2 || "",
-        city: selectedAddress.city || "",
-        state: selectedAddress.state || "",
-        zip: selectedAddress.zip || selectedAddress.pinCode || "",
-        country: selectedAddress.country || "",
-        phone: selectedAddress.phone || "",
+      // Delivery address: the chosen branch's address, or the address picked in "Change"
+      const deliveryAddress = deliveryAddressToUse ? {
+        attention: deliveryAddressToUse.attention || "",
+        street1: deliveryAddressToUse.street1 || deliveryAddressToUse.street || "",
+        street2: deliveryAddressToUse.street2 || "",
+        city: deliveryAddressToUse.city || "",
+        state: deliveryAddressToUse.state || "",
+        zip: deliveryAddressToUse.zip || deliveryAddressToUse.pinCode || "",
+        country: deliveryAddressToUse.country || "",
+        phone: deliveryAddressToUse.phone || "",
       } : {};
 
       // Prepare purchase order data
@@ -2628,7 +2682,7 @@ const PurchaseOrderCreate = () => {
                   value={branch}
                   onChange={setBranch}
                   options={branchOptions}
-                  placeholder="Warehouse"
+                  placeholder={backendStores.length ? "Select a branch" : "Loading branches..."}
                 />
               </div>
             </div>
@@ -2640,30 +2694,49 @@ const PurchaseOrderCreate = () => {
               </div>
               <div className="flex items-center gap-6 mb-3">
                 <label className="inline-flex items-center gap-2 text-[13px] text-[#212121] cursor-pointer">
-                  <input type="radio" name="deliveryTo" defaultChecked className="accent-[#F2572B] h-4 w-4 cursor-pointer" />
+                  <input
+                    type="radio"
+                    name="deliveryTo"
+                    checked={deliveryTo === "warehouse"}
+                    onChange={() => { setDeliveryTo("warehouse"); setUseBranchAddress(true); }}
+                    className="accent-[#F2572B] h-4 w-4 cursor-pointer"
+                  />
                   Warehouse
                 </label>
                 <label className="inline-flex items-center gap-2 text-[13px] text-[#212121] cursor-pointer">
-                  <input type="radio" name="deliveryTo" className="accent-[#F2572B] h-4 w-4 cursor-pointer" />
+                  <input
+                    type="radio"
+                    name="deliveryTo"
+                    checked={deliveryTo === "customer"}
+                    onChange={() => { setDeliveryTo("customer"); setUseBranchAddress(false); }}
+                    className="accent-[#F2572B] h-4 w-4 cursor-pointer"
+                  />
                   Customer
                 </label>
               </div>
 
-              {/* Branch dropdown */}
-              <div className="mb-3">
-                <Label required>Branch</Label>
-                <CompactDropdown
-                  options={warehouseSelectOptions}
-                  placeholder="Select a warehouse"
-                />
-              </div>
+              {/* Branch to deliver to (its address is used when set in Manage Stores) */}
+              {deliveryTo === "warehouse" && (
+                <div className="mb-3">
+                  <Label required>Branch</Label>
+                  <CompactDropdown
+                    value={effectiveDeliveryBranch}
+                    onChange={(b) => { setDeliveryBranch(b); setUseBranchAddress(true); }}
+                    options={deliveryBranchOptions}
+                    placeholder={backendStores.length ? "Select a branch" : "Loading branches..."}
+                  />
+                  {useBranchAddress && !branchDeliveryAddress && (
+                    <p className="mt-1 text-[11px] text-[#7A7A7A]">This branch has no address in Manage Stores — using the address below.</p>
+                  )}
+                </div>
+              )}
 
               {/* Address display + Change button */}
               <div className="flex flex-wrap sm:flex-nowrap items-center gap-3">
                 <div className="flex-1 min-w-0 h-[42px] border border-[#E5E5E5] rounded-[10px] px-3.5 flex items-center text-[13px] text-[#212121] bg-white truncate">
-                  {loading ? "Loading..." : selectedAddress && formatAddress(selectedAddress).length > 0
-                    ? formatAddress(selectedAddress)[0]
-                    : "Kerala, India, 7593838720"}
+                  {loading ? "Loading..." : deliveryAddressToUse && formatAddress(deliveryAddressToUse).length > 0
+                    ? formatAddress(deliveryAddressToUse).join(", ").replace(/ ,(,|$)/g, "$1")
+                    : "No delivery address — click Change to add one"}
                 </div>
                 <button
                   type="button"
@@ -2741,16 +2814,18 @@ const PurchaseOrderCreate = () => {
               <Label required>Date</Label>
               <div className="flex items-center h-[42px] border border-[#E5E5E5] rounded-[10px] bg-white px-3.5 focus-within:ring-2 focus-within:ring-[#F2572B]/15 focus-within:border-[#F2572B] transition-colors">
                 <input
-                  type="text"
-                  placeholder="28-08-2026"
+                  type="date"
                   value={date}
-                  onChange={(e) => setDate(e.target.value)}
-                  className="flex-1 h-full text-[13px] text-[#212121] placeholder:text-[#A1A1AA] border-0 outline-none bg-transparent min-w-0"
+                  onChange={(e) => {
+                    setDate(e.target.value);
+                    // keep the delivery date on or after the order date
+                    if (deliveryDate && e.target.value && deliveryDate < e.target.value) setDeliveryDate(e.target.value);
+                  }}
+                  onClick={(e) => e.currentTarget.showPicker?.()}
+                  max="2099-12-31"
+                  aria-label="Purchase order date"
+                  className="flex-1 h-full text-[13px] text-[#212121] border-0 outline-none bg-transparent min-w-0 cursor-pointer"
                 />
-                <span className="h-4 w-[1px] bg-[#E5E5E5] mx-2.5 shrink-0" />
-                <svg className="w-4 h-4 text-[#525252] shrink-0 pointer-events-none" fill="none" stroke="currentColor" strokeWidth="1.8" viewBox="0 0 24 24">
-                  <rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>
-                </svg>
               </div>
             </div>
 
@@ -2759,16 +2834,15 @@ const PurchaseOrderCreate = () => {
               <Label required>Delivery Date</Label>
               <div className="flex items-center h-[42px] border border-[#E5E5E5] rounded-[10px] bg-white px-3.5 focus-within:ring-2 focus-within:ring-[#F2572B]/15 focus-within:border-[#F2572B] transition-colors">
                 <input
-                  type="text"
-                  placeholder="dd/mm/yyyy"
+                  type="date"
                   value={deliveryDate}
+                  min={date || undefined}
+                  max="2099-12-31"
                   onChange={(e) => setDeliveryDate(e.target.value)}
-                  className="flex-1 h-full text-[13px] text-[#212121] placeholder:text-[#A1A1AA] border-0 outline-none bg-transparent min-w-0"
+                  onClick={(e) => e.currentTarget.showPicker?.()}
+                  aria-label="Delivery date"
+                  className="flex-1 h-full text-[13px] text-[#212121] border-0 outline-none bg-transparent min-w-0 cursor-pointer"
                 />
-                <span className="h-4 w-[1px] bg-[#E5E5E5] mx-2.5 shrink-0" />
-                <svg className="w-4 h-4 text-[#525252] shrink-0 pointer-events-none" fill="none" stroke="currentColor" strokeWidth="1.8" viewBox="0 0 24 24">
-                  <rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>
-                </svg>
               </div>
             </div>
 
@@ -2797,19 +2871,8 @@ const PurchaseOrderCreate = () => {
         </div>
       </div>
 
-      {/* ── Warehouse / discount toolbar ── */}
+      {/* ── Discount toolbar ── */}
       <div className="flex flex-wrap items-center gap-3 my-4">
-        <CompactDropdown
-          className="w-40"
-          options={branchOptions}
-          placeholder="Warehouse"
-          value="Warehouse"
-        />
-        <CompactDropdown
-          className="w-52"
-          options={warehouseSelectOptions}
-          placeholder="Select a Warehouse"
-        />
         <CompactDropdown
           className="w-52"
           value={discountType}
@@ -3004,25 +3067,51 @@ const PurchaseOrderCreate = () => {
                 {/* Discount Section - Show for "At Transaction Level" and "At Line Item Level and at Transaction Level" */}
                 {(discountType === "At Transaction Level" || discountType === "At Line Item Level and at Transaction Level") && (
                   <div className="space-y-3 mb-4">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-[13px] font-medium text-[#212121]">Discount</span>
-                      <div className="flex items-center gap-2">
-                        <Input 
-                          className="w-20 text-[13px] text-right" 
-                          value={discount.value}
-                          onChange={(e) => setDiscount({ ...discount, value: e.target.value })}
-                        />
-                        <Select 
-                          className="w-16 text-[13px]"
-                          value={discount.type}
-                          onChange={(e) => setDiscount({ ...discount, type: e.target.value })}
-                        >
-                          <option>%</option>
-                          <option>₹</option>
-                        </Select>
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-[13px] font-medium text-[#212121] shrink-0">Discount</span>
+                      <div className="flex items-center gap-2 min-w-0">
+                        <div className="flex h-[38px] rounded-[10px] border border-[#E5E5E5] bg-white overflow-hidden focus-within:border-[#F2572B]">
+                          <input
+                            type="text"
+                            inputMode="decimal"
+                            value={discount.value}
+                            onChange={(e) => {
+                              // numbers and one decimal point only
+                              const v = e.target.value.replace(/[^0-9.]/g, "").replace(/(\..*)\./g, "$1");
+                              setDiscount({ ...discount, value: v });
+                            }}
+                            onBlur={() => { if (discount.value === "" || discount.value === ".") setDiscount({ ...discount, value: "0" }); }}
+                            placeholder="0"
+                            aria-label="Discount value"
+                            className="w-[76px] h-full px-3 text-[13px] text-right text-[#212121] placeholder:text-[#A1A1AA] focus:outline-none bg-transparent"
+                          />
+                          <div className="flex border-l border-[#E5E5E5]" role="group" aria-label="Discount type">
+                            {["%", "₹"].map((t) => (
+                              <button
+                                key={t}
+                                type="button"
+                                onClick={() => setDiscount({ ...discount, type: t })}
+                                aria-pressed={discount.type === t}
+                                className={`w-[34px] h-full text-[13px] font-semibold transition-colors cursor-pointer ${
+                                  discount.type === t ? "bg-[#F2572B] text-white" : "bg-white text-[#525252] hover:bg-[#FAFAFA]"
+                                }`}
+                              >
+                                {t}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                        <span className="min-w-[84px] text-right text-[13px] font-medium tabular-nums text-[#DC2626] whitespace-nowrap">
+                          {parseFloat(totals.discountAmount) > 0 ? `- ₹ ${totals.discountAmount}` : "₹ 0.00"}
+                        </span>
                       </div>
-                      <span className="text-[13px] text-[#7A7A7A] w-20 text-right tabular-nums">{totals.discountAmount}</span>
                     </div>
+                    {discount.type === "%" && parseFloat(discount.value) > 100 && (
+                      <p className="text-[11px] text-[#DC2626] text-right">A discount can't be more than 100% — capped at 100%.</p>
+                    )}
+                    {discount.type === "₹" && parseFloat(discount.value) > parseFloat(totals.subTotal || 0) && parseFloat(totals.subTotal || 0) > 0 && (
+                      <p className="text-[11px] text-[#DC2626] text-right">Discount is more than the sub total — capped at ₹ {totals.subTotal}.</p>
+                    )}
                     {/* Show Discount Account dropdown for "At Line Item Level and at Transaction Level" */}
                     {discountType === "At Line Item Level and at Transaction Level" && (
                       <div className="space-y-2">

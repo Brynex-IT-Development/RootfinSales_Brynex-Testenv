@@ -332,8 +332,9 @@ export const getShoeItems = async (req, res) => {
     
     // Fast lean queries excluding heavy image data
     const [standaloneItems, itemGroups] = await Promise.all([
-      ShoeItem.find().select("-images").sort({ createdAt: -1 }).lean(),
-      ItemGroup.find({ isActive: { $ne: false } }).select("-images").sort({ createdAt: -1 }).lean(),
+      // Items/groups created by a purchase bill that is still a draft stay hidden until it's completed
+      ShoeItem.find({ awaitingBill: { $ne: true } }).select("-images").sort({ createdAt: -1 }).lean(),
+      ItemGroup.find({ isActive: { $ne: false }, awaitingBill: { $ne: true } }).select("-images").sort({ createdAt: -1 }).lean(),
     ]);
     
     // Flatten items from groups and convert to standalone item format
@@ -347,6 +348,7 @@ export const getShoeItems = async (req, res) => {
         );
 
         group.items.forEach((item, index) => {
+          if (item.awaitingBill) return; // added by a draft bill — shown once the bill is completed
           let resolvedSize = item.size || "";
           if (!resolvedSize && item.attributeCombination && Array.isArray(item.attributeCombination)) {
             if (sizeAttrIndex !== -1 && item.attributeCombination[sizeAttrIndex]) {
@@ -410,7 +412,10 @@ export const getShoeItems = async (req, res) => {
             purchasable: group.purchasable !== undefined ? group.purchasable : true,
             isActive: item.isActive !== undefined ? item.isActive : (group.isActive !== undefined ? group.isActive : true),
             attributeCombination: item.attributeCombination || [],
-            createdAt: group.createdAt,
+            // Group items have no timestamps of their own; their ObjectId records when
+            // they were added. Using the group's date buried items added to an older
+            // group on later pages of the (newest-first) Items list.
+            createdAt: item.createdAt || (item._id && typeof item._id.getTimestamp === "function" ? item._id.getTimestamp() : group.createdAt),
             updatedAt: group.updatedAt || group.createdAt,
           };
           groupItems.push(standaloneItem);

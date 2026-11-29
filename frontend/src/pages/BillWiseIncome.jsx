@@ -8,6 +8,9 @@ import { Minus, Plus } from "lucide-react";
 import { useEnterToSave } from "../hooks/useEnterToSave";
 import { daybookToday, previousDaybookDate } from "../utils/daybookDates.js";
 import { excludeAdminOnlyTransactions } from "../utils/adminTransactionVisibility.js";
+import { getTxTime } from "../utils/txTime.js";
+import { baseExpenseCats } from "../config/expenseCategories.js";
+import { findStore, getActiveStores } from "../utils/storeService.js";
 
 const headers = [
     { label: "Date", key: "date" },
@@ -26,32 +29,53 @@ const headers = [
     { label: "UPI", key: "upi" },
 ];
 
-const categories = [
-    { value: "all", label: "All Categories" },
-    { value: "booking", label: "Booking" },
-    { value: "RentOut", label: "Rent Out" },
-    { value: "Refund", label: "Refund" },
-    { value: "Return", label: "Return" },
-    { value: "Cancel", label: "Cancel" },
-    { value: "income", label: "Income" },
-    { value: "expense", label: "Expense" },
-    { value: "money transfer", label: "Cash to Bank" },
+// Day book categories follow how entries are recorded: Income (sales + income entries),
+// Expense (the expense categories), Return (sales returns) and Others (cancel, refund, …).
+// Each category has its own sub categories.
+const INCOME_SUBS = [
+    { value: "compensation from cancellation", label: "Compensation from Cancellation" },
+    { value: "compensation from product damage", label: "Compensation from Product Damage" },
+    { value: "bank to cash", label: "Bank to Cash" },
+];
+const EXPENSE_SUBS = baseExpenseCats.map((c) => ({ value: c.value, label: c.label }));
+const RETURN_SUBS = [];
+// Not offered as sub categories (also when they appear in older entries)
+const HIDDEN_SUBS = new Set([
+    "shoe sales", "shirt sales", "mixed sales",
+    "shoe sales return", "shirt sales return", "mixed sales return",
+]);
+const CATEGORY_GROUPS = [
+    { value: "income", label: "Income", subs: INCOME_SUBS },
+    { value: "expense", label: "Expense", subs: EXPENSE_SUBS },
+    { value: "return", label: "Return", subs: RETURN_SUBS },
+    { value: "others", label: "Others", subs: [] },
 ];
 
-const subCategories = [
-    { value: "all", label: "All Sub Categories" },
-    { value: "advance", label: "Advance" },
-    { value: "Balance Payable", label: "Balance Payable" },
-    { value: "security", label: "Security" },
-    { value: "cancellation Refund", label: "Cancellation Refund" },
-    { value: "security Refund", label: "Security Refund" },
-    { value: "compensation", label: "Compensation" },
-    { value: "petty expenses", label: "Petty Expenses" },
-    { value: "shoe sales", label: "Shoe Sales" },
-    { value: "shirt sales", label: "Shirt Sales" },
-    { value: "mixed sales", label: "Mixed Sales (Shoes & Shirts)" },
-    { value: "bulk amount transfer", label: "Bulk Amount Transfer" }
+const categories = [
+    { value: "all", label: "All Categories" },
+    ...CATEGORY_GROUPS.map(({ value, label }) => ({ value, label })),
 ];
+
+const ALL_SUB_CATEGORIES = { value: "all", label: "All Sub Categories" };
+const subCategories = [ALL_SUB_CATEGORIES];
+
+// Which category group an entry belongs to
+const categoryGroupOf = (tx) => {
+    const t = (tx.Category || tx.type || "").toString().toLowerCase().trim();
+    if (t === "income" || t === "expense" || t === "return") return t;
+    return "others";
+};
+
+// Category column text
+const categoryLabelOf = (tx) => {
+    const group = categoryGroupOf(tx);
+    if (group !== "others") return CATEGORY_GROUPS.find((g) => g.value === group).label;
+    const raw = (tx.Category || tx.type || tx.category || "").toString();
+    if (raw.toLowerCase() === "money transfer") return "Cash to Bank";
+    return raw ? raw.charAt(0).toUpperCase() + raw.slice(1) : "-";
+};
+
+const toTitle = (s) => String(s || "").replace(/\b\w/g, (c) => c.toUpperCase());
 
 // Maps raw DB category/subCategory values → human-readable labels
 const CATEGORY_LABEL_MAP = {
@@ -82,7 +106,14 @@ const CATEGORY_LABEL_MAP = {
   "shoe sales return":    "Shoe Sales Return",
   "shirt sales return":   "Shirt Sales Return",
 };
-const getCatLabel = (val) => CATEGORY_LABEL_MAP[(val || "").toLowerCase().trim()] || val;
+// Labels from the income / expense / return lists take priority over the older map
+const SUB_LABELS = Object.fromEntries(
+    [...INCOME_SUBS, ...EXPENSE_SUBS, ...RETURN_SUBS].map((o) => [o.value.toLowerCase(), o.label])
+);
+const getCatLabel = (val) => {
+    const key = (val || "").toString().toLowerCase().trim();
+    return SUB_LABELS[key] || CATEGORY_LABEL_MAP[key] || val;
+};
 
 const denominations = [
     { label: "500", value: 500 },
@@ -260,8 +291,9 @@ const DayBookInc = ({ admin = false }) => {
     const printRef = useRef(null);
     const csvLinkRef = useRef(null);
 
+    // Print Summary uses the generated report (see printDaybookReport)
     const handlePrint = () => {
-        window.print();
+        printDaybookReport();
     };
 
 
@@ -337,7 +369,7 @@ const DayBookInc = ({ admin = false }) => {
                 ...transaction,
                 locCode: currentusers?.locCode,
                 date: transaction.date ? transaction.date.split("T")[0] : transaction.date,
-                time: transaction.time || (transaction.date && transaction.date.includes("T") ? new Date(transaction.date).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: true }).toLowerCase() : "10:34 am"),
+                time: transaction.time || getTxTime(transaction),
                 Category: inferType(transaction),
                 SubCategory: subCatLabel,
                 invoiceNo: transaction.invoiceNo || transaction.invoiceNumber || transaction.invoiceId || transaction.locCode,
@@ -406,6 +438,12 @@ const DayBookInc = ({ admin = false }) => {
         });
     }, [processedTransactions, editedTransactionsMap]);
 
+    // When the entry was actually made (saved time), used to list the day in order
+    const entryTs = (tx) => {
+        const t = new Date(tx.createdAt || tx.date || 0).getTime();
+        return isNaN(t) ? 0 : t;
+    };
+
     const dedupedTransactions = useMemo(() => {
         return Array.from(
             new Map(
@@ -417,18 +455,42 @@ const DayBookInc = ({ admin = false }) => {
                     return [key, tx];
                 })
             ).values()
-        );
+        ).sort((a, b) => entryTs(a) - entryTs(b)); // day book in entry-time order
     }, [allTransactions]);
 
     const filteredTransactions = useMemo(() => {
-        const selectedCategoryValue = selectedCategory?.value?.toLowerCase() || "all";
-        const selectedSubCategoryValue = selectedSubCategory?.value?.toLowerCase() || "all";
+        const selectedCategoryValue = selectedCategory?.value || "all";
+        const selectedSubCategoryValue = (selectedSubCategory?.value || "all").toString().toLowerCase().trim();
 
-        return dedupedTransactions.filter((t) =>
-            (selectedCategoryValue === "all" || (t.category?.toLowerCase() === selectedCategoryValue || t.Category?.toLowerCase() === selectedCategoryValue || t.type?.toLowerCase() === selectedCategoryValue)) &&
-            (selectedSubCategoryValue === "all" || (t.subCategory?.toLowerCase() === selectedSubCategoryValue || t.SubCategory?.toLowerCase() === selectedSubCategoryValue || t.type?.toLowerCase() === selectedSubCategoryValue || t.subCategory1?.toLowerCase() === selectedSubCategoryValue || t.SubCategory1?.toLowerCase() === selectedSubCategoryValue || t.category?.toLowerCase() === selectedSubCategoryValue))
-        );
+        return dedupedTransactions.filter((t) => {
+            if (selectedCategoryValue !== "all" && categoryGroupOf(t) !== selectedCategoryValue) return false;
+            if (selectedSubCategoryValue === "all") return true;
+            return [t.SubCategory, t.subCategory, t.category, t.SubCategory1, t.subCategory1]
+                .some((v) => (v || "").toString().toLowerCase().trim() === selectedSubCategoryValue);
+        });
     }, [dedupedTransactions, selectedCategory?.value, selectedSubCategory?.value]);
+
+    // Sub categories for the chosen category (grouped when "All Categories"), plus any
+    // sub category that appears in today's entries but isn't in the standard lists
+    const subCategoryOptions = useMemo(() => {
+        const groups = CATEGORY_GROUPS.map((g) => ({ ...g, subs: [...g.subs] }));
+        const seen = new Set(groups.flatMap((g) => g.subs.map((o) => o.value.toLowerCase())));
+        (processedTransactions.mongo || []).forEach((tx) => {
+            const groupValue = categoryGroupOf(tx);
+            const val = (groupValue === "expense"
+                ? (tx.category || tx.SubCategory || tx.subCategory)
+                : (tx.SubCategory || tx.subCategory || tx.category) || "").toString().trim();
+            const key = val.toLowerCase();
+            if (!val || seen.has(key) || HIDDEN_SUBS.has(key)) return;
+            seen.add(key);
+            groups.find((g) => g.value === groupValue).subs.push({ value: val, label: toTitle(getCatLabel(val)) });
+        });
+        const selected = selectedCategory?.value || "all";
+        if (selected === "all") {
+            return [ALL_SUB_CATEGORIES, ...groups.filter((g) => g.subs.length).map((g) => ({ label: g.label, options: g.subs }))];
+        }
+        return [ALL_SUB_CATEGORIES, ...(groups.find((g) => g.value === selected)?.subs || [])];
+    }, [processedTransactions, selectedCategory?.value]);
 
     const openingCash = parseInt(preOpen?.cash ?? preOpen?.Closecash ?? 0, 10);
 
@@ -499,16 +561,144 @@ const DayBookInc = ({ admin = false }) => {
         email,
         totalCash: closingTotals.totalCash,
         totalAmount,
-        totalBankAmount: closingTotals.totalBankAmount
-    }), [date, locCode, email, closingTotals.totalCash, totalAmount, closingTotals.totalBankAmount]);
+        totalBankAmount: closingTotals.totalBankAmount,
+        // stored with the close so the report shows the same counts on any device
+        denominations: quantities.map((q) => parseInt(q, 10) || 0),
+    }), [date, locCode, email, closingTotals.totalCash, totalAmount, closingTotals.totalBankAmount, quantities]);
 
-    // Renders the day book print container to a single landscape A4 page and downloads it.
-    // Used both for the automatic download after a late save and the manual "Download Report".
+    // ── Day book report (print + PDF) ─────────────────────────────────────────
+    // Built from the day book data, not by copying the screen, so it is the same for store
+    // users and admins (no Edit/Action column, nothing cut off) and never prints blank.
+    const REPORT_CSS = `
+      .dbr { font-family: Arial, Helvetica, sans-serif; color: #111; background: #fff; padding: 18px 20px; width: 100%; box-sizing: border-box; }
+      .dbr * { box-sizing: border-box; }
+      .dbr .head { display: flex; justify-content: space-between; align-items: flex-end; border-bottom: 2px solid #111; padding-bottom: 8px; margin-bottom: 12px; }
+      .dbr h1 { font-size: 20px; margin: 0 0 4px; }
+      .dbr .muted { color: #555; font-size: 12px; }
+      .dbr .right { text-align: right; }
+      .dbr table { width: 100%; border-collapse: collapse; font-size: 11px; }
+      .dbr th, .dbr td { border: 1px solid #999; padding: 5px 6px; text-align: left; vertical-align: top; }
+      .dbr th { background: #1b1b1b; color: #fff; font-size: 10px; text-transform: uppercase; white-space: nowrap; }
+      .dbr td.n, .dbr th.n { text-align: right; white-space: nowrap; }
+      .dbr td.nowrap { white-space: nowrap; }
+      .dbr tr.opening td, .dbr tr.total td { background: #e8e8e8; font-weight: bold; }
+      .dbr tr { break-inside: avoid; page-break-inside: avoid; }
+      .dbr .bottom { display: flex; gap: 18px; margin-top: 16px; align-items: flex-start; }
+      .dbr .bottom > div { flex: 1; }
+      .dbr .summary { border: 1px solid #999; padding: 12px 14px; font-size: 13px; }
+      .dbr .summary div { display: flex; justify-content: space-between; padding: 4px 0; }
+      .dbr .summary .diff { border-top: 1px dashed #999; margin-top: 6px; padding-top: 8px; font-weight: bold; }
+      .dbr .neg { color: #b91c1c; } .dbr .pos { color: #15803d; }
+    `;
+
+    const buildDaybookReportHtml = () => {
+        const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+        const num = (v) => {
+            const x = Number(v);
+            return v === "" || v === null || v === undefined || isNaN(x) ? esc(v ?? "") : x.toLocaleString("en-IN");
+        };
+        const store = findStore(locCode, getActiveStores());
+        const storeLabel = store?.locName ? `${store.locName} (${locCode})` : (locCode || "-");
+        const opening = preOpen?.cash ?? preOpen?.Closecash ?? 0;
+        const status = preOpen1?.status === "pending_approval" ? "Pending approval" : (preOpen1 ? "Closed" : "Open");
+        const generatedAt = new Date().toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata" });
+
+        const rows = filteredTransactions.map((tx) => `
+          <tr>
+            <td class="nowrap">${esc(tx.time || "-")}</td>
+            <td class="nowrap">${esc(tx.invoiceNo || tx.locCode || "-")}</td>
+            <td>${esc(tx.customerName || "-")}</td>
+            <td class="nowrap">${esc(categoryLabelOf(tx))}</td>
+            <td>${esc(getCatLabel(tx.SubCategory || tx.subCategory || "-"))}</td>
+            <td>${esc(tx.remarks || tx.remark || "-")}</td>
+            <td class="n">${num(tx.amount ?? 0)}</td>
+            <td class="n">${num(tx.totalTransaction ?? 0)}</td>
+            <td class="n">${tx.discountAmount ? num(tx.discountAmount) : "-"}</td>
+            <td class="n">${num(tx.billValue != null ? tx.billValue : (tx.invoiceAmount || "-"))}</td>
+            <td class="n">${num(tx.cash ?? 0)}</td>
+            <td class="n">${num(tx.rbl ?? 0)}</td>
+            <td class="n">${num(tx.bank ?? 0)}</td>
+            <td class="n">${num(tx.upi ?? 0)}</td>
+          </tr>`).join("");
+
+        const denomRows = denominations.map((d, i) => {
+            const qty = parseInt(quantities[i], 10) || 0;
+            return `<tr><td>${esc(d.label)}</td><td class="n">${qty}</td><td class="n">${(qty * d.value).toLocaleString("en-IN", { minimumFractionDigits: 2 })}</td></tr>`;
+        }).join("");
+
+        return `
+        <div class="dbr">
+          <div class="head">
+            <div>
+              <h1>Day Book Report</h1>
+              <div class="muted">Store: ${esc(storeLabel)}</div>
+            </div>
+            <div class="right">
+              <div><b>Date:</b> ${esc(displayFormattedDate)}</div>
+              <div class="muted">Status: ${esc(status)} · Generated: ${esc(generatedAt)}</div>
+            </div>
+          </div>
+          <table>
+            <thead><tr>
+              <th>Time</th><th>Invoice No.</th><th>Customer Name</th><th>Category</th><th>Sub Category</th><th>Remarks</th>
+              <th class="n">Amount</th><th class="n">Total Txn</th><th class="n">Discount</th><th class="n">Bill Value</th>
+              <th class="n">Cash</th><th class="n">Razorpay</th><th class="n">Card/Bank</th><th class="n">UPI</th>
+            </tr></thead>
+            <tbody>
+              <tr class="opening"><td colspan="6">OPENING BALANCE</td>
+                <td class="n">${num(opening)}</td><td class="n">${num(opening)}</td><td class="n">-</td><td class="n">-</td>
+                <td class="n">${num(opening)}</td><td class="n">-</td><td class="n">-</td><td class="n">-</td></tr>
+              ${rows || `<tr><td colspan="14" style="text-align:center;color:#888">No transactions found</td></tr>`}
+              <tr class="total"><td colspan="6">TOTAL</td>
+                <td class="n">${num(totalAmountWithOpening)}</td><td class="n">${num(totalTransactionWithOpening)}</td>
+                <td class="n">${totalCalculatedDiscount > 0 ? num(totalCalculatedDiscount) : "-"}</td>
+                <td class="n">${totalCalculatedBillValue ? num(totalCalculatedBillValue) : "-"}</td>
+                <td class="n">${num(calculatedTotals.totalCash)}</td><td class="n">${num(calculatedTotals.totalRblAmount)}</td>
+                <td class="n">${num(calculatedTotals.totalBankAmount1)}</td><td class="n">${num(calculatedTotals.totalBankAmountupi)}</td></tr>
+            </tbody>
+          </table>
+          <div class="bottom">
+            <div>
+              <table>
+                <thead><tr><th>Denomination</th><th class="n">Quantity</th><th class="n">Amount</th></tr></thead>
+                <tbody>${denomRows}
+                  <tr class="total"><td colspan="2">Physical Total</td><td class="n">${totalAmount.toLocaleString("en-IN", { minimumFractionDigits: 2 })}</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <div class="summary">
+              <div><span>Closing Cash</span><b>${num(calculatedTotals.totalCash)}</b></div>
+              <div><span>Physical Cash</span><b>${num(physicalCash)}</b></div>
+              <div class="diff"><span>Difference</span><span class="${difference < 0 ? "neg" : "pos"}">${num(difference)}</span></div>
+            </div>
+          </div>
+        </div>`;
+    };
+
+    // Print Summary: prints the report from a hidden frame (no pop-up, no page layout involved)
+    const printDaybookReport = () => {
+        const frame = document.createElement("iframe");
+        frame.setAttribute("aria-hidden", "true");
+        frame.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden;";
+        document.body.appendChild(frame);
+        const doc = frame.contentWindow.document;
+        doc.open();
+        doc.write(`<!doctype html><html><head><meta charset="utf-8"><title>Day Book ${esc2(currentDate)} ${esc2(locCode)}</title>
+          <style>@page { size: A4 landscape; margin: 8mm; } body { margin: 0; -webkit-print-color-adjust: exact; print-color-adjust: exact; } ${REPORT_CSS}</style>
+          </head><body>${buildDaybookReportHtml()}</body></html>`);
+        doc.close();
+        frame.contentWindow.onafterprint = () => setTimeout(() => frame.remove(), 500);
+        setTimeout(() => {
+            frame.contentWindow.focus();
+            frame.contentWindow.print();
+            setTimeout(() => frame.isConnected && frame.remove(), 60000);
+        }, 300);
+    };
+    const esc2 = (v) => String(v ?? "").replace(/[<>&]/g, "");
+
+    // Download Report: renders the same report off-screen at full width and saves an A4
+    // landscape PDF (extra pages when the day is long, instead of shrinking everything)
     const downloadDaybookPdf = async () => {
-        if (!printRef.current) {
-            throw new Error("Day book report is not available for download.");
-        }
-
         const [{ default: html2canvas }, jspdfModule] = await Promise.all([
             // html2canvas-pro understands the oklch() colors Tailwind v4 emits; plain html2canvas throws on them.
             import("html2canvas-pro"),
@@ -516,36 +706,50 @@ const DayBookInc = ({ admin = false }) => {
         ]);
         const JsPDF = jspdfModule.jsPDF || jspdfModule.default;
 
-        const canvas = await html2canvas(printRef.current, {
-            scale: 2,
-            useCORS: true,
-            backgroundColor: "#ffffff",
-            scrollX: 0,
-            scrollY: 0,
-            windowWidth: 1400,
-            ignoreElements: (element) => element.classList?.contains("no-print"),
-            onclone: (clonedDocument) => {
-                const pdfHeader = clonedDocument.querySelector("[data-pdf-header]");
-                if (pdfHeader) pdfHeader.style.display = "flex";
-            },
-        });
+        const holder = document.createElement("div");
+        holder.style.cssText = "position:absolute;left:-20000px;top:0;width:1400px;background:#fff;";
+        holder.innerHTML = `<style>${REPORT_CSS}</style>${buildDaybookReportHtml()}`;
+        document.body.appendChild(holder);
+        // Capture from the top of the page: a scrolled page was what made the old PDF blank / cut off
+        const prevScroll = { x: window.scrollX, y: window.scrollY };
+        window.scrollTo(0, 0);
+        try {
+            const canvas = await html2canvas(holder, {
+                scale: 2,
+                useCORS: true,
+                backgroundColor: "#ffffff",
+                windowWidth: 1400,
+                scrollX: 0,
+                scrollY: 0,
+            });
 
-        const pdf = new JsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
-        const pageWidth = pdf.internal.pageSize.getWidth();
-        const pageHeight = pdf.internal.pageSize.getHeight();
-        const margin = 5;
+            const pdf = new JsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
+            const pageWidth = pdf.internal.pageSize.getWidth();
+            const pageHeight = pdf.internal.pageSize.getHeight();
+            const margin = 6;
+            const usableW = pageWidth - margin * 2;
+            const usableH = pageHeight - margin * 2;
+            const pxPerMm = canvas.width / usableW;
+            const pageHeightPx = Math.floor(usableH * pxPerMm);
 
-        // Scale the whole report down (never up) so it fits on one page, keeping its aspect ratio.
-        const availableWidth = pageWidth - margin * 2;
-        const availableHeight = pageHeight - margin * 2;
-        const ratio = Math.min(availableWidth / canvas.width, availableHeight / canvas.height);
-        const imgWidth = canvas.width * ratio;
-        const imgHeight = canvas.height * ratio;
-        const x = (pageWidth - imgWidth) / 2;
-        const y = (pageHeight - imgHeight) / 2;
-
-        pdf.addImage(canvas.toDataURL("image/png"), "PNG", x, y, imgWidth, imgHeight);
-        pdf.save(`DayBook_Close_${currentDate}_${locCode}.pdf`);
+            let offset = 0;
+            let first = true;
+            while (offset < canvas.height) {
+                const sliceHeight = Math.min(pageHeightPx, canvas.height - offset);
+                const slice = document.createElement("canvas");
+                slice.width = canvas.width;
+                slice.height = sliceHeight;
+                slice.getContext("2d").drawImage(canvas, 0, offset, canvas.width, sliceHeight, 0, 0, canvas.width, sliceHeight);
+                if (!first) pdf.addPage();
+                pdf.addImage(slice.toDataURL("image/png"), "PNG", margin, margin, usableW, sliceHeight / pxPerMm);
+                offset += sliceHeight;
+                first = false;
+            }
+            pdf.save(`DayBook_Close_${currentDate}_${locCode}.pdf`);
+        } finally {
+            holder.remove();
+            window.scrollTo(prevScroll.x, prevScroll.y);
+        }
     };
 
     // Runs the PDF export and reports failure through a toast with a retry action.
@@ -707,7 +911,8 @@ const DayBookInc = ({ admin = false }) => {
                             upi: Number(row.upi || 0),
                             securityAmount: Number(row.securityAmount || 0),
                             Balance: Number(row.Balance || 0),
-                            billValue: Number(row.billValue || row.invoiceAmount || 0),
+                            // 0 = no stored bill value: keep the row's own (original) value
+                            billValue: Number(row.billValue || row.invoiceAmount || 0) || undefined,
                             amount: Number(row.amount || 0),
                             totalTransaction: Number(row.totalTransaction || 0),
                         };
@@ -826,8 +1031,12 @@ const DayBookInc = ({ admin = false }) => {
                 : Number(prev.Balance) || 0;
 
             const isRentOut = (prev.Category || '').toLowerCase() === 'rentout';
+            // Expenses, returns and cancellations are money going out — shown negative
+            const isOutflow = ["expense", "return", "cancel"].includes((prev.Category || '').toLowerCase());
             const splitTotal = security + balance;
-            const payTotal = cash + rbl + bank + upi;
+            const payTotal = isOutflow
+                ? -Math.abs(cash) - Math.abs(rbl) - Math.abs(bank) - Math.abs(upi)
+                : cash + rbl + bank + upi;
 
             return {
                 ...prev,
@@ -868,7 +1077,9 @@ const DayBookInc = ({ admin = false }) => {
             let adjBank = Number(bank) || 0;
             let adjUpi = Number(upi) || 0;
 
-            const negRow = ["return", "cancel"].includes(
+            // Expenses (like returns and cancellations) are always saved as negative amounts,
+            // even if typed as positive numbers
+            const negRow = ["return", "cancel", "expense"].includes(
                 (editedTransaction.Category || "").toLowerCase()
             );
             if (negRow) {
@@ -961,6 +1172,7 @@ const DayBookInc = ({ admin = false }) => {
 
     const csvData = filteredTransactions.map(transaction => ({
       ...transaction,
+      Category: categoryLabelOf(transaction),
       SubCategory: getCatLabel(transaction.SubCategory || transaction.subCategory || transaction.category || ""),
       cash:
         -(parseInt(transaction.deleteCashAmount)) ||
@@ -984,6 +1196,12 @@ const DayBookInc = ({ admin = false }) => {
     }));
 
     const isDaybookClosed = preOpen1 != null;
+
+    useEffect(() => {
+        const saved = preOpen1?.denominations;
+        if (!Array.isArray(saved) || !saved.length) return;
+        setQuantities((prev) => (prev.some((q) => parseInt(q, 10) > 0) ? prev : denominations.map((_, i) => saved[i] ?? "")));
+    }, [preOpen1]);
 
     const handleDownloadReport = () => {
         if (isDaybookClosed) runPdfExport();
@@ -1115,7 +1333,10 @@ const DayBookInc = ({ admin = false }) => {
                                         classNamePrefix="rf-select"
                                         options={categories}
                                         value={selectedCategory}
-                                        onChange={setSelectedCategory}
+                                        onChange={(opt) => {
+                                            setSelectedCategory(opt || categories[0]);
+                                            setSelectedSubCategory(ALL_SUB_CATEGORIES); // sub categories change with the category
+                                        }}
                                         styles={appSelectStyles}
                                         isSearchable={false}
                                     />
@@ -1124,9 +1345,9 @@ const DayBookInc = ({ admin = false }) => {
                                     <label className="rf-field-label !text-[#6A6A6A]">Sub Category</label>
                                     <Select
                                         classNamePrefix="rf-select"
-                                        options={subCategories}
+                                        options={subCategoryOptions}
                                         value={selectedSubCategory}
-                                        onChange={setSelectedSubCategory}
+                                        onChange={(opt) => setSelectedSubCategory(opt || ALL_SUB_CATEGORIES)}
                                         styles={appSelectStyles}
                                         isSearchable={false}
                                     />
@@ -1204,10 +1425,10 @@ const DayBookInc = ({ admin = false }) => {
                                             {filteredTransactions.length > 0 ? (
                                                 filteredTransactions.map((tx, idx) => {
                                                     const isEditing = editingIndex === idx;
-                                                    const displayTime = tx.time || "10:34 am";
+                                                    const displayTime = tx.time || "-";
                                                     const displayInvoice = tx.invoiceNo || tx.locCode || "-";
                                                     const displayCustomer = tx.customerName || "-";
-                                                    const displayCategory = tx.Category || tx.type || tx.category || "-";
+                                                    const displayCategory = categoryLabelOf(tx);
                                                     const displaySubCategory = getCatLabel(tx.SubCategory || tx.subCategory || "-");
                                                     const displayRemarks = tx.remarks || tx.remark || "-";
                                                     const displayAmount = tx.amount != null ? tx.amount : 0;

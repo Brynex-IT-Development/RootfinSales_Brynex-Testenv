@@ -705,6 +705,7 @@ const SalesInvoiceCreate = () => {
   const isSidebarOpen = useSidebar();
   const { stores: backendStores } = useActiveStores();
 
+
   const navigate = useNavigate();
   const { id } = useParams();
   const isEditMode = Boolean(id);
@@ -743,15 +744,14 @@ const SalesInvoiceCreate = () => {
       const userStr = localStorage.getItem("rootfinuser");
       if (userStr) {
         const user = JSON.parse(userStr);
-        
-        // Admin users should not be locked to a branch — return Warehouse so they can pick freely
-        if ((user?.power || "").toLowerCase() === "admin") {
-          return "Warehouse";
-        }
-        
-        // Use the backend store for the user's location code
-        const store = findStore(user?.locCode);
+
+        // Default to the store the user is working in (for admins: the store they
+        // switched to in the header). Previously admins always defaulted to
+        // "Warehouse", so their invoices were saved under the warehouse's locCode
+        // and never appeared in the store's invoice list / FSR / day book / reports.
+        const store = findStore(user?.locCode) || findStore(user?.storeName);
         if (store?.locName) return store.locName;
+        if (user?.storeName) return user.storeName;
       }
     } catch (error) {
       console.error("Error getting initial branch from user location:", error);
@@ -763,6 +763,8 @@ const SalesInvoiceCreate = () => {
   const [customer, setCustomer] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
   const [branch, setBranch] = useState(getInitialBranch());
+  // True once the user picks a branch by hand, so we never override their choice
+  const branchTouchedRef = useRef(false);
   const [invoiceNumber, setInvoiceNumber] = useState("INV-009193");
   const [invoiceDate, setInvoiceDate] = useState(() => new Date().toISOString().slice(0, 10));
   const [salesperson, setSalesperson] = useState("");
@@ -780,6 +782,24 @@ const SalesInvoiceCreate = () => {
   const [userStoreId, setUserStoreId] = useState("");
   const [subject, setSubject] = useState("");
   const [warehouse, setWarehouse] = useState("");
+
+  // The store list may still be loading (or the cache empty) on first render, which
+  // made the branch fall back to "Warehouse". Once stores arrive, select the user's
+  // own store unless they already chose a branch or we're editing an invoice.
+  useEffect(() => {
+    if (isEditMode || branchTouchedRef.current || !backendStores?.length) return;
+    try {
+      const user = JSON.parse(localStorage.getItem("rootfinuser") || "{}");
+      const store = findStore(user?.locCode, backendStores) || findStore(user?.storeName, backendStores);
+      if (store?.locName && store.locName !== branch) {
+        setBranch(store.locName);
+        setWarehouse(mapLocNameToWarehouse(store.locName));
+      }
+    } catch (e) {
+      console.error("Error resolving user's store for invoice branch:", e);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [backendStores, isEditMode]);
   const [category, setCategory] = useState("income");
   const [subCategory, setSubCategory] = useState("");
   const [paymentMethod, setPaymentMethod] = useState([]); // Array to store multiple selected payment methods
@@ -2314,7 +2334,15 @@ Customer Service Available`;
       }
     } catch (error) {
       console.error("Error creating sales person:", error);
-      showStockAlert("Error creating sales person: " + (error.message || "Unknown error"), 'error');
+      // fetch() rejects with a TypeError ("Load failed" in Safari, "Failed to fetch" in Chrome)
+      // when no response arrives at all — the server is down, restarting or unreachable.
+      const isNetworkError = error instanceof TypeError;
+      showStockAlert(
+        isNetworkError
+          ? "Could not reach the server while creating the sales person. Check your internet connection and that the server is running, then try again."
+          : "Error creating sales person: " + (error.message || "Unknown error"),
+        'error'
+      );
     }
   };
 
@@ -2995,7 +3023,9 @@ Customer Service Available`;
             </div>
             <div className="flex-1">
               <p className="font-semibold text-sm mb-1">
-                {alert.type === 'error' ? 'Stock Validation Error' : alert.type === 'success' ? 'Success' : 'Warning'}
+                {alert.type === 'error'
+                  ? (/stock/i.test(alert.message || '') ? 'Stock Validation Error' : 'Error')
+                  : alert.type === 'success' ? 'Success' : 'Warning'}
               </p>
               <p className="text-sm whitespace-pre-wrap">{alert.message}</p>
             </div>
@@ -3166,6 +3196,7 @@ Customer Service Available`;
                             value={branch}
                             onChange={(e) => {
                               const b = e.target.value;
+                              branchTouchedRef.current = true;
                               setBranch(b);
                               setWarehouse(mapLocNameToWarehouse(b));
                             }}

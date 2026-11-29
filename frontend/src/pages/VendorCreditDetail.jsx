@@ -3,7 +3,7 @@ import { useParams, Link, useNavigate } from "react-router-dom";
 import { X, Edit, Check, ChevronRight, Download } from "lucide-react";
 import baseUrl from "../api/api";
 import useSidebar from "../hooks/useSidebar";
-import { findStore } from "../utils/storeService";
+import { findStore, getStoreGstin, useActiveStores } from "../utils/storeService";
 
 const formatCurrency = (value) => {
   return new Intl.NumberFormat("en-IN", {
@@ -31,6 +31,7 @@ const VendorCreditDetail = () => {
   const isSidebarOpen = useSidebar();
 
   const [credit, setCredit] = useState(null);
+  const { stores: activeStores } = useActiveStores();
   const [vendor, setVendor] = useState(null);
   const [credits, setCredits] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -233,7 +234,7 @@ const VendorCreditDetail = () => {
   const docStore = findStore(credit?.warehouse) || findStore(credit?.branch) || null;
   const companyName = docStore?.locName || credit?.warehouse || credit?.branch || "";
   const companyAddress = docStore?.address || "";
-  const companyGSTIN = docStore?.gst || "";
+  const companyGSTIN = getStoreGstin(activeStores, credit?.locCode, credit?.warehouse, credit?.branch);
   const companyEmail = docStore?.email || "";
   const companyCountry = "India";
 

@@ -14,7 +14,7 @@
 
 
 const baseUrl = {
-    baseUrl: import.meta.env.VITE_API_URL || 'https://brynexjewels.onrender.com/',
+    baseUrl: import.meta.env.VITE_API_URL || 'http://localhost:7000/',
 };
 
 export default baseUrl;

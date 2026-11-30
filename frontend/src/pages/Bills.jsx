@@ -4,7 +4,7 @@ import QRCode from "qrcode";
 import { useEnterToSave } from "../hooks/useEnterToSave";
 import { createPortal } from "react-dom";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
-import { Search, X, Plus, Pencil, Image as ImageIcon, ChevronDown, Mail, Printer, Download, Trash2, Link as LinkIcon, Package, PackageX, MoreVertical, Upload, Calendar, Check, ArrowLeft, Settings, UploadCloud, Minus, Layers, RotateCw, Copy, Zap, Usb, FileCode, Loader2, Barcode, QrCode, Scissors } from "lucide-react";
+import { Search, X, Plus, Pencil, Image as ImageIcon, ChevronDown, Mail, Printer, Download, Trash2, MoreVertical, Upload, Calendar, Check, ArrowLeft, Settings, UploadCloud, Minus, Layers, RotateCw, Copy, Zap, Usb, FileCode, Loader2, Barcode, QrCode, Scissors } from "lucide-react";
 import baseUrl from "../api/api";
 import { mapLocNameToWarehouse as mapWarehouse } from "../utils/warehouseMapping";
 import ImageUpload from "../components/ImageUpload";
@@ -6493,26 +6493,11 @@ const Bills = () => {
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setShowBulkUpdateModal(true)}
-                  className="h-[34px] px-3 text-[12px] font-medium text-[#212121] bg-[#F4F4F5] hover:bg-[#E5E5E5] rounded-[8px] transition-colors cursor-pointer"
-                >
-                  Bulk Update
-                </button>
-                <button
-                  type="button"
                   onClick={() => handleEmailBills()}
                   className="inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium text-[#212121] bg-[#F4F4F5] hover:bg-[#E5E5E5] rounded-[8px] transition-colors cursor-pointer"
                 >
                   <Mail size={13} />
                   Email
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handlePrintBills()}
-                  className="inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium text-[#212121] bg-[#F4F4F5] hover:bg-[#E5E5E5] rounded-[8px] transition-colors cursor-pointer"
-                >
-                  <Printer size={13} />
-                  Print
                 </button>
                 <button
                   type="button"
@@ -6522,37 +6507,6 @@ const Bills = () => {
                 >
                   {downloading ? <Loader2 size={13} className="animate-spin" /> : <Download size={13} />}
                   {downloading ? "Preparing…" : "Download"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowBulkPaymentModal(true)}
-                  className="h-[34px] px-3 text-[12px] font-medium text-[#212121] bg-[#F4F4F5] hover:bg-[#E5E5E5] rounded-[8px] transition-colors cursor-pointer"
-                >
-                  Record Bulk Payment
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowLinkPOModal(true)}
-                  className="inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium text-[#212121] bg-[#F4F4F5] hover:bg-[#E5E5E5] rounded-[8px] transition-colors cursor-pointer"
-                >
-                  <LinkIcon size={13} />
-                  Link to PO
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleMarkAsReceived()}
-                  className="inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium text-[#212121] bg-[#F4F4F5] hover:bg-[#E5E5E5] rounded-[8px] transition-colors cursor-pointer"
-                >
-                  <Package size={13} />
-                  Mark Received
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleUndoReceive()}
-                  className="inline-flex h-[34px] items-center gap-1.5 px-3 text-[12px] font-medium text-[#212121] bg-[#F4F4F5] hover:bg-[#E5E5E5] rounded-[8px] transition-colors cursor-pointer"
-                >
-                  <PackageX size={13} />
-                  Undo Receive
                 </button>
                 <button
                   type="button"

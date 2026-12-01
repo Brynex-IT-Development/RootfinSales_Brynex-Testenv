@@ -73,6 +73,14 @@ body {
   color: #212121;
 }
 
+/* Text cursor (caret) in all text fields: always dark */
+input,
+textarea,
+select,
+[contenteditable="true"] {
+  caret-color: #212121;
+}
+
 * {
   font-family: 'Instrument Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen', 'Ubuntu', 'Cantarell', 'Fira Sans', 'Droid Sans', 'Helvetica Neue', sans-serif !important;
   -webkit-font-smoothing: antialiased;

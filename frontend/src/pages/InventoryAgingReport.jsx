@@ -909,7 +909,7 @@ const InventoryAgingReport = () => {
                   </div>
                 </div>
                 <div className="mt-2.5 flex items-baseline gap-1.5">
-                  <span className="text-[22px] font-bold text-[#1B1B1B] tracking-tight">
+                  <span className="text-[22px] font-bold text-[#1B1B1B] leading-normal tracking-normal">
                     {(summary.totalStock || 0).toLocaleString()}
                   </span>
                   <span className="text-[12px] text-[#8A8A8A]">pcs</span>
@@ -929,7 +929,7 @@ const InventoryAgingReport = () => {
                   </div>
                 </div>
                 <div className="mt-2.5 flex items-baseline gap-1.5">
-                  <span className="text-[22px] font-bold text-[#1B1B1B] tracking-tight truncate">
+                  <span className="text-[22px] font-bold text-[#1B1B1B] leading-normal tracking-normal truncate">
                     {formatCurrency(summary.totalValue)}
                   </span>
                 </div>
@@ -947,7 +947,7 @@ const InventoryAgingReport = () => {
                   </div>
                 </div>
                 <div className="mt-2.5 flex items-baseline gap-1.5">
-                  <span className="text-[22px] font-bold text-[#1B1B1B] tracking-tight">
+                  <span className="text-[22px] font-bold text-[#1B1B1B] leading-normal tracking-normal">
                     {(summary.totalSoldQuantity || 0).toLocaleString()}
                   </span>
                   <span className="text-[12px] text-[#8A8A8A]">pcs</span>
@@ -967,7 +967,7 @@ const InventoryAgingReport = () => {
                   </div>
                 </div>
                 <div className="mt-2.5 flex items-baseline gap-1.5">
-                  <span className="text-[22px] font-bold text-[#1B1B1B] tracking-tight">
+                  <span className="text-[22px] font-bold text-[#1B1B1B] leading-normal tracking-normal">
                     {summary.averageAgeDays || 0}
                   </span>
                   <span className="text-[12px] text-[#8A8A8A]">Days</span>
@@ -986,7 +986,7 @@ const InventoryAgingReport = () => {
                   </div>
                 </div>
                 <div className="mt-2.5 flex items-baseline gap-1.5">
-                  <span className="text-[22px] font-bold text-[#1B1B1B] tracking-tight">
+                  <span className="text-[22px] font-bold text-[#1B1B1B] leading-normal tracking-normal">
                     {(summary.totalUnsoldItems || 0).toLocaleString()}
                   </span>
                   <span className="text-[12px] text-[#8A8A8A]">Items</span>
@@ -1005,7 +1005,7 @@ const InventoryAgingReport = () => {
                   </div>
                 </div>
                 <div className="mt-2.5 flex items-baseline gap-1.5">
-                  <span className="text-[22px] font-bold text-[#DC2626] tracking-tight truncate">
+                  <span className="text-[22px] font-bold text-[#DC2626] leading-normal tracking-normal truncate">
                     {formatCurrency(summary.criticalAgedValue)}
                   </span>
                 </div>

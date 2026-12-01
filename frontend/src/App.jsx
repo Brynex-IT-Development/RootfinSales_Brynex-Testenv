@@ -26,6 +26,7 @@ import EditUser from "./pages/EditUser.jsx";
 import ResetUserPassword from "./pages/ResetUserPassword.jsx";
 import Permissions from "./pages/Permissions.jsx";
 import { isSuperAdmin, isAdminOrSuperAdmin } from "./utils/roleUtils.js";
+import { usePermissions } from "./utils/permissionService";
 import ShoeSalesItems from "./pages/ShoeSalesItems.jsx";
 import ShoeSalesItemGroups from "./pages/ShoeSalesItemGroups.jsx";
 import ShoeSalesItemGroupCreate from "./pages/ShoeSalesItemGroupCreate.jsx";
@@ -100,6 +101,11 @@ const App = () => {
 
   // Retrieve the current user from localStorage
   const currentuser = JSON.parse(localStorage.getItem("rootfinuser")); // Convert back to an object
+
+  // Pages unticked for the user's role on the Permissions page can't be opened by
+  // address or link either — only through the pages ticked for that role.
+  const { hasSubpage, loaded: permissionsLoaded } = usePermissions(currentuser);
+  const pageAllowed = !currentuser || hasSubpage(location.pathname);
   const userRole = (currentuser?.role || "").toLowerCase().trim();
   const userPower = (currentuser?.power || "").toLowerCase().trim();
   const userEmail = currentuser?.email?.toLowerCase().trim() || "";
@@ -137,12 +143,6 @@ const App = () => {
   );
 
   const isStoreOrClusterAdmin = isClusterAdmin || isStoreAdmin;
-  const canAccessRecordExpense = !isStoreAdmin;
-
-  // Restricted modules: Inventory Adjustments, Purchase Module, Reorder Alerts, Inactive
-  // Must be accessible to Admin and Warehouse.
-  // NEVER accessible to Store Admin or Cluster Admin.
-  const canAccessAdminRestrictedModules = (isAdmin || isWarehouse) && !isClusterAdmin;
 
   // Allowed routes for cluster managers
   const clusterAllowedRoutes = ["/", "/datewisedaybook", "/reports/income-expense", "/reports/inventory", "/reports/sales", "/reports/sales-by-invoice", "/reports/sales-by-group"];
@@ -153,14 +153,9 @@ const App = () => {
     return children;
   };
 
-  // Guard for modules restricted from Store Admin and Cluster Admin
-  const AdminRestrictedGuard = ({ children }) => {
-    if (!currentuser) return <Navigate to="/login" />;
-    if (!canAccessAdminRestrictedModules) {
-      return <Navigate to={isClusterManager ? "/datewisedaybook" : "/shoe-sales/items"} replace />;
-    }
-    return children;
-  };
+  // Login-only guard. Which pages each role may open is decided on the Permissions
+  // page and enforced for every route below (see pageAllowed).
+  const RequireLogin = ({ children }) => (currentuser ? children : <Navigate to="/login" />);
 
   // Global keyboard shortcut: C then R (sequential) to open invoice creation page
   const keySequenceRef = useRef('');
@@ -245,40 +240,42 @@ const App = () => {
       {currentuser && <SubscriptionNotice />}
       <div className="w-full">
         <DaybookGuard user={currentuser} admin={isAdmin}>
-        {currentuser && isHiddenBySubscription(location.pathname) ? <NotInPlan /> : (
+        {currentuser && isHiddenBySubscription(location.pathname) ? <NotInPlan /> :
+         currentuser && !permissionsLoaded ? null :
+         !pageAllowed ? <Navigate to="/" replace /> : (
         <Routes>
           {/* Login Route */}
           <Route path="/login" element={!currentuser ? <Login /> : <Navigate to="/" />} />
 
           {/* Protected Routes (Redirect to Login if Not Authenticated) */}
           <Route path="/" element={currentuser ? <Dashboard /> : <Navigate to="/login" />} />
-          <Route path="/daybook" element={currentuser ? (isClusterManager ? <Navigate to="/datewisedaybook" /> : <DayBookInc admin={isAdmin} />) : <Navigate to="/login" />} />
+          <Route path="/daybook" element={currentuser ? <DayBookInc admin={isAdmin} /> : <Navigate to="/login" />} />
           <Route path="/datewisedaybook" element={currentuser ? <Datewisedaybook /> : <Navigate to="/login" />} />
           <Route path="/Income&Expenses" element={currentuser ? <ClusterGuard><SecurityReturn /></ClusterGuard> : <Navigate to="/login" />} />
-          <Route path="/income" element={currentuser ? <ClusterGuard><Income /></ClusterGuard> : <Navigate to="/login" />} />
-          <Route path="/expenses" element={currentuser ? <ClusterGuard><Expenses /></ClusterGuard> : <Navigate to="/login" />} />
-          <Route path="/record-expense" element={currentuser && canAccessRecordExpense ? <ClusterGuard><RecordExpenses /></ClusterGuard> : <Navigate to={currentuser ? "/" : "/login"} />} />
-          <Route path="/record-expenses" element={currentuser && canAccessRecordExpense ? <ClusterGuard><RecordExpenses /></ClusterGuard> : <Navigate to={currentuser ? "/" : "/login"} />} />
-          <Route path="/record-expense/new" element={currentuser && canAccessRecordExpense ? <ClusterGuard><DirectIndirectExpenses initialType="direct" /></ClusterGuard> : <Navigate to={currentuser ? "/" : "/login"} />} />
-          <Route path="/direct-expenses" element={currentuser && canAccessRecordExpense ? <ClusterGuard><DirectIndirectExpenses initialType="direct" /></ClusterGuard> : <Navigate to={currentuser ? "/" : "/login"} />} />
-          <Route path="/indirect-expenses" element={currentuser && canAccessRecordExpense ? <ClusterGuard><DirectIndirectExpenses initialType="indirect" /></ClusterGuard> : <Navigate to={currentuser ? "/" : "/login"} />} />
+          <Route path="/income" element={currentuser ? <Income /> : <Navigate to="/login" />} />
+          <Route path="/expenses" element={currentuser ? <Expenses /> : <Navigate to="/login" />} />
+          <Route path="/record-expense" element={<RequireLogin><RecordExpenses /></RequireLogin>} />
+          <Route path="/record-expenses" element={<RequireLogin><RecordExpenses /></RequireLogin>} />
+          <Route path="/record-expense/new" element={<RequireLogin><DirectIndirectExpenses initialType="direct" /></RequireLogin>} />
+          <Route path="/direct-expenses" element={<RequireLogin><DirectIndirectExpenses initialType="direct" /></RequireLogin>} />
+          <Route path="/indirect-expenses" element={<RequireLogin><DirectIndirectExpenses initialType="indirect" /></RequireLogin>} />
           <Route path="/CashBankLedger" element={currentuser ? <ClusterGuard><SecurityPending /></ClusterGuard> : <Navigate to="/login" />} />
-          <Route path="/CloseReport" element={isAdmin || isSuperAdmin(currentuser) ? <CloseReport /> : <Navigate to='/' />} />
-          <Route path="/AdminClose" element={isAdmin || isSuperAdmin(currentuser) ? <AdminClose /> : <Navigate to='/' />} />
-          <Route path="/pending-closures" element={isAdmin || userRole === "financial_head" || userRole === "financial_admin" ? <PendingDaybookClosures /> : <Navigate to="/" />} />
+          <Route path="/CloseReport" element={<RequireLogin><CloseReport /></RequireLogin>} />
+          <Route path="/AdminClose" element={<RequireLogin><AdminClose /></RequireLogin>} />
+          <Route path="/pending-closures" element={<RequireLogin><PendingDaybookClosures /></RequireLogin>} />
           <Route path="/ManageStores" element={isAdmin || isSuperAdmin(currentuser) ? <ManageStores /> : <Navigate to='/' />} />
           
           {/* Manage Users Routes */}
           <Route path="/manage-users/add-store" element={<Navigate to='/manage-users/add-user' replace />} />
-          <Route path="/manage-users/add-user" element={isAdmin || isSuperAdmin(currentuser) ? <AddNewUser /> : <Navigate to='/' />} />
+          <Route path="/manage-users/add-user" element={<RequireLogin><AddNewUser /></RequireLogin>} />
           <Route path="/manage-users/permissions" element={isSuperAdmin(currentuser) ? <Permissions /> : <Navigate to='/' />} />
           <Route path="/manage-users/subscription" element={isSuperAdmin(currentuser) ? <Subscription /> : <Navigate to='/' />} />
-          <Route path="/manage-users/existing-users" element={isAdmin || isSuperAdmin(currentuser) ? <ExistingUsers /> : <Navigate to='/' />} />
-          <Route path="/manage-users/edit-user/:id" element={isAdmin || isSuperAdmin(currentuser) ? <EditUser /> : <Navigate to='/' />} />
-          <Route path="/manage-users/reset-password" element={isAdmin || isSuperAdmin(currentuser) ? <ResetUserPassword /> : <Navigate to='/' />} />
+          <Route path="/manage-users/existing-users" element={<RequireLogin><ExistingUsers /></RequireLogin>} />
+          <Route path="/manage-users/edit-user/:id" element={<RequireLogin><EditUser /></RequireLogin>} />
+          <Route path="/manage-users/reset-password" element={<RequireLogin><ResetUserPassword /></RequireLogin>} />
           
           <Route path="/shoe-sales/items" element={currentuser ? <ShoeSalesItems /> : <Navigate to="/login" />} />
-          <Route path="/shoe-sales/inactive-items" element={<AdminRestrictedGuard><InactiveItems /></AdminRestrictedGuard>} />
+          <Route path="/shoe-sales/inactive-items" element={<RequireLogin><InactiveItems /></RequireLogin>} />
           <Route path="/shoe-sales/items/:itemId/stocks" element={(isAdmin || isWarehouse) ? <StandaloneItemStockManagement /> : <Navigate to="/" />} />
           <Route path="/shoe-sales/items/:itemId/edit" element={currentuser ? <ShoeSalesItemCreate /> : <Navigate to="/login" />} />
           <Route path="/shoe-sales/items/:itemId" element={currentuser ? <ShoeSalesItemDetail /> : <Navigate to="/login" />} />
@@ -293,10 +290,10 @@ const App = () => {
           <Route path="/shoe-sales/item-groups/:id" element={currentuser ? <ShoeSalesItemGroupDetail /> : <Navigate to="/login" />} />
           <Route path="/shoe-sales/price-lists" element={currentuser ? <ShoeSalesPriceLists /> : <Navigate to="/login" />} />
           <Route path="/shoe-sales/price-lists/new" element={currentuser ? <ShoeSalesPriceListCreate /> : <Navigate to="/login" />} />
-          <Route path="/inventory/adjustments" element={<AdminRestrictedGuard><InventoryAdjustments /></AdminRestrictedGuard>} />
-          <Route path="/inventory/adjustments/new" element={<AdminRestrictedGuard><InventoryAdjustmentCreate /></AdminRestrictedGuard>} />
-          <Route path="/inventory/adjustments/:id" element={<AdminRestrictedGuard><InventoryAdjustmentDetail /></AdminRestrictedGuard>} />
-          <Route path="/inventory/adjustments/:id/edit" element={<AdminRestrictedGuard><InventoryAdjustmentCreate /></AdminRestrictedGuard>} />
+          <Route path="/inventory/adjustments" element={<RequireLogin><InventoryAdjustments /></RequireLogin>} />
+          <Route path="/inventory/adjustments/new" element={<RequireLogin><InventoryAdjustmentCreate /></RequireLogin>} />
+          <Route path="/inventory/adjustments/:id" element={<RequireLogin><InventoryAdjustmentDetail /></RequireLogin>} />
+          <Route path="/inventory/adjustments/:id/edit" element={<RequireLogin><InventoryAdjustmentCreate /></RequireLogin>} />
           <Route path="/inventory/packages" element={currentuser ? <InventoryPackages /> : <Navigate to="/login" />} />
           <Route path="/inventory/packages/new" element={currentuser ? <InventoryPackageCreate /> : <Navigate to="/login" />} />
           <Route path="/inventory/transfer-orders" element={currentuser ? <TransferOrders /> : <Navigate to="/login" />} />
@@ -320,30 +317,30 @@ const App = () => {
           <Route path="/sales/returns" element={currentuser ? <SalesReturns /> : <Navigate to="/login" />} />
           <Route path="/sales/credit-notes" element={currentuser ? <CreditNotes /> : <Navigate to="/login" />} />
 
-          <Route path="/shoe-sales/inactive" element={<AdminRestrictedGuard><InactiveItems /></AdminRestrictedGuard>} />
+          <Route path="/shoe-sales/inactive" element={<RequireLogin><InactiveItems /></RequireLogin>} />
 
           {/* Purchase */}
-          <Route path="/purchase/orders" element={<AdminRestrictedGuard><PurchaseOrders /></AdminRestrictedGuard>} />
-          <Route path="/purchase/orders/new" element={<AdminRestrictedGuard><PurchaseOrderCreate /></AdminRestrictedGuard>} />
-          <Route path="/purchase/orders/:id/edit" element={<AdminRestrictedGuard><PurchaseOrderCreate /></AdminRestrictedGuard>} />
-          <Route path="/purchase/orders/:id" element={<AdminRestrictedGuard><PurchaseOrderDetail /></AdminRestrictedGuard>} />
-          <Route path="/purchase/receives" element={<AdminRestrictedGuard><PurchaseReceives /></AdminRestrictedGuard>} />
-          <Route path="/purchase/receives/new" element={<AdminRestrictedGuard><PurchaseReceiveCreate /></AdminRestrictedGuard>} />
-          <Route path="/purchase/receives/:id/edit" element={<AdminRestrictedGuard><PurchaseReceiveCreate /></AdminRestrictedGuard>} />
-          <Route path="/purchase/receives/:id" element={<AdminRestrictedGuard><PurchaseReceiveDetail /></AdminRestrictedGuard>} />
-          <Route path="/purchase/bills/new" element={<AdminRestrictedGuard><Bills /></AdminRestrictedGuard>} />
-          <Route path="/purchase/bills/:id/edit" element={<AdminRestrictedGuard><Bills /></AdminRestrictedGuard>} />
-          <Route path="/purchase/bills/:id" element={<AdminRestrictedGuard><BillDetail /></AdminRestrictedGuard>} />
-          <Route path="/purchase/bills" element={<AdminRestrictedGuard><Bills /></AdminRestrictedGuard>} />
-          <Route path="/purchase/payments" element={<AdminRestrictedGuard><PaymentsMade /></AdminRestrictedGuard>} />
-          <Route path="/purchase/vendor-credits/new" element={<AdminRestrictedGuard><VendorCredits /></AdminRestrictedGuard>} />
-          <Route path="/purchase/vendor-credits/:id/edit" element={<AdminRestrictedGuard><VendorCredits /></AdminRestrictedGuard>} />
-          <Route path="/purchase/vendor-credits/:id" element={<AdminRestrictedGuard><VendorCreditDetail /></AdminRestrictedGuard>} />
-          <Route path="/purchase/vendor-credits" element={<AdminRestrictedGuard><VendorCredits /></AdminRestrictedGuard>} />
-          <Route path="/purchase/vendors" element={<AdminRestrictedGuard><PurchaseVendors /></AdminRestrictedGuard>} />
-          <Route path="/purchase/vendors/new" element={<AdminRestrictedGuard><PurchaseVendorCreate /></AdminRestrictedGuard>} />
-          <Route path="/purchase/vendors/:id/edit" element={<AdminRestrictedGuard><PurchaseVendorCreate /></AdminRestrictedGuard>} />
-          <Route path="/purchase/vendors/:id" element={<AdminRestrictedGuard><PurchaseVendorDetail /></AdminRestrictedGuard>} />
+          <Route path="/purchase/orders" element={<RequireLogin><PurchaseOrders /></RequireLogin>} />
+          <Route path="/purchase/orders/new" element={<RequireLogin><PurchaseOrderCreate /></RequireLogin>} />
+          <Route path="/purchase/orders/:id/edit" element={<RequireLogin><PurchaseOrderCreate /></RequireLogin>} />
+          <Route path="/purchase/orders/:id" element={<RequireLogin><PurchaseOrderDetail /></RequireLogin>} />
+          <Route path="/purchase/receives" element={<RequireLogin><PurchaseReceives /></RequireLogin>} />
+          <Route path="/purchase/receives/new" element={<RequireLogin><PurchaseReceiveCreate /></RequireLogin>} />
+          <Route path="/purchase/receives/:id/edit" element={<RequireLogin><PurchaseReceiveCreate /></RequireLogin>} />
+          <Route path="/purchase/receives/:id" element={<RequireLogin><PurchaseReceiveDetail /></RequireLogin>} />
+          <Route path="/purchase/bills/new" element={<RequireLogin><Bills /></RequireLogin>} />
+          <Route path="/purchase/bills/:id/edit" element={<RequireLogin><Bills /></RequireLogin>} />
+          <Route path="/purchase/bills/:id" element={<RequireLogin><BillDetail /></RequireLogin>} />
+          <Route path="/purchase/bills" element={<RequireLogin><Bills /></RequireLogin>} />
+          <Route path="/purchase/payments" element={<RequireLogin><PaymentsMade /></RequireLogin>} />
+          <Route path="/purchase/vendor-credits/new" element={<RequireLogin><VendorCredits /></RequireLogin>} />
+          <Route path="/purchase/vendor-credits/:id/edit" element={<RequireLogin><VendorCredits /></RequireLogin>} />
+          <Route path="/purchase/vendor-credits/:id" element={<RequireLogin><VendorCreditDetail /></RequireLogin>} />
+          <Route path="/purchase/vendor-credits" element={<RequireLogin><VendorCredits /></RequireLogin>} />
+          <Route path="/purchase/vendors" element={<RequireLogin><PurchaseVendors /></RequireLogin>} />
+          <Route path="/purchase/vendors/new" element={<RequireLogin><PurchaseVendorCreate /></RequireLogin>} />
+          <Route path="/purchase/vendors/:id/edit" element={<RequireLogin><PurchaseVendorCreate /></RequireLogin>} />
+          <Route path="/purchase/vendors/:id" element={<RequireLogin><PurchaseVendorDetail /></RequireLogin>} />
 
           {/* Reports */}
           <Route path="/reports/sales-by-invoice" element={currentuser ? <SalesByInvoiceReport /> : <Navigate to="/login" />} />
@@ -354,7 +351,7 @@ const App = () => {
           <Route path="/reports/income-expense" element={currentuser ? <IncomeExpenseReport /> : <Navigate to="/login" />} />
           
           {/* Reorder Alerts */}
-          <Route path="/inventory/reorder-alerts" element={<AdminRestrictedGuard><ReorderAlerts /></AdminRestrictedGuard>} />
+          <Route path="/inventory/reorder-alerts" element={<RequireLogin><ReorderAlerts /></RequireLogin>} />
 
         </Routes>
         )}

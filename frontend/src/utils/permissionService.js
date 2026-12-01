@@ -347,7 +347,16 @@ export const getCachedPermissions = () => {
     return null;
 };
 
-export const fetchAllPermissions = async () => {
+// Nav and App both read permissions; share one request when they ask at the same time.
+let inflightFetch = null;
+export const fetchAllPermissions = () => {
+    if (!inflightFetch) {
+        inflightFetch = fetchAllPermissionsFromServer().finally(() => { inflightFetch = null; });
+    }
+    return inflightFetch;
+};
+
+const fetchAllPermissionsFromServer = async () => {
     const API_URL = baseUrl?.baseUrl?.replace(/\/$/, "") || "http://localhost:7000";
     try {
         const res = await fetch(`${API_URL}/api/permissions`);
@@ -444,9 +453,28 @@ export const hasModuleAccess = (user, moduleKey) => {
     return false;
 };
 
-export const hasSubpageAccess = (user, path) => {
+// Routes that open the same page as a Permissions-page entry under another address.
+// They follow that entry's tick, so an unticked page can't be reached through them.
+const PERMISSION_PATH_ALIASES = {
+    "/record-expenses": "/record-expense",
+    "/direct-expenses": "/record-expense",
+    "/indirect-expenses": "/record-expense",
+    "/shoe-sales/inactive-items": "/shoe-sales/inactive",
+    "/manage-users/edit-user": "/manage-users/existing-users",
+    "/purchase/payments": "/purchase/bills"
+};
+
+const resolvePermissionPath = (path) => {
+    for (const [alias, target] of Object.entries(PERMISSION_PATH_ALIASES)) {
+        if (path === alias || path.startsWith(alias + "/")) return target;
+    }
+    return path;
+};
+
+export const hasSubpageAccess = (user, rawPath) => {
     if (!user) return false;
-    
+    const path = resolvePermissionPath(rawPath || "/");
+
     // Special rule: Permissions page can ONLY be accessed by super admin
     if (path === "/manage-users/permissions") {
         return isSuperAdmin(user);
@@ -489,6 +517,9 @@ export const hasSubpageAccess = (user, path) => {
 
 export const usePermissions = (user) => {
     const [permissions, setPermissions] = useState(() => getCachedPermissions() || {});
+    // False only on a browser that has never loaded the permissions, until the first
+    // server answer (or failure) — so routes aren't blocked by the built-in defaults.
+    const [loaded, setLoaded] = useState(() => getCachedPermissions() !== null);
 
     useEffect(() => {
         let alive = true;
@@ -496,7 +527,9 @@ export const usePermissions = (user) => {
         // comes back into focus, and every minute — so pages unticked on the Permissions
         // page disappear from an open session too, not only after a full reload.
         const refresh = () => fetchAllPermissions().then(data => {
-            if (alive && data) setPermissions(data);
+            if (!alive) return;
+            if (data) setPermissions(data);
+            setLoaded(true);
         });
         refresh();
 
@@ -526,6 +559,7 @@ export const usePermissions = (user) => {
     const activeRolePerms = permissions[role] || getDefaultPermissionsForRole(role);
 
     return {
+        loaded,
         allPermissions: permissions,
         rolePermissions: activeRolePerms,
         hasModule: (modKey) => hasModuleAccess(user, modKey),

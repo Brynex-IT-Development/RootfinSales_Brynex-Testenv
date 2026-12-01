@@ -5,7 +5,7 @@ const rolePermissionSchema = new mongoose.Schema({
         type: String, 
         required: true, 
         unique: true,
-        enum: ["super_admin", "admin", "financial_admin", "cluster_admin", "store_admin", "normal_user"]
+        enum: ["super_admin", "admin", "warehouse_admin", "financial_admin", "cluster_admin", "store_admin", "normal_user"]
     },
     permissions: {
         type: Object,

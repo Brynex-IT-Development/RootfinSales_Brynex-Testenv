@@ -33,11 +33,10 @@ import {
     LayoutDashboard,
     TrendingUp
 } from "lucide-react";
-import salesInventoryAccessConfig from "../config/salesInventoryAccess.json";
 import { usePermissions } from "../utils/permissionService";
 import { useHiddenPages } from "../utils/subscriptionPages";
 import { isSuperAdmin, normalizeRole, getRoleLabel, isAdminOrSuperAdmin } from "../utils/roleUtils";
-import { findStore, isWarehouseStore } from "../utils/storeService";
+import { findStore } from "../utils/storeService";
 
 const Nav = () => {
     const location = useLocation();
@@ -46,8 +45,6 @@ const Nav = () => {
     // Check user roles and access control
     const userRole = (currentuser?.role || "").toLowerCase().trim();
     const userPower = (currentuser?.power || "").toLowerCase().trim();
-    const userEmail = currentuser?.email?.toLowerCase().trim() || "";
-    const userLocCode = (currentuser?.locCode || "").toString().trim();
 
 
     // Main system administrator - ALWAYS full admin access
@@ -60,41 +57,8 @@ const Nav = () => {
         userPower === 'super_admin' ||
         isAdminOrSuperAdmin(currentuser);
 
-    // Warehouse staff (central operations): warehouse role, or a warehouse-type store from the backend
-    const isWarehouse = 
-        userRole === 'warehouse_admin' ||
-        (Boolean(userLocCode) && isWarehouseStore(userLocCode));
-    
-    // Cluster Admin / Cluster Manager (NEVER if main admin)
-    const isClusterAdmin = !isAdmin && (
-        userRole === "cluster_manager" || 
-        userRole === "cluster_admin" || 
-        userRole.includes("cluster")
-    );
-    const isClusterManager = isClusterAdmin;
-
-    // Store Admin / Store Manager / Store User (NEVER if main admin or warehouse)
-    const isStoreAdmin = !isAdmin && !isWarehouse && (
-        userRole === "store_manager" || 
-        userRole === "store_admin" || 
-        userRole === "store_user" ||
-        Boolean(currentuser?.storeName) ||
-        Boolean(currentuser?.storeId) ||
-        Boolean(userLocCode)
-    );
-
-    const isStoreOrClusterAdmin = isClusterAdmin || isStoreAdmin;
-
-    // Restricted modules: Inventory Adjustments, Purchase Module, Reorder Alerts, Inactive
-    // Must be visible to Admin and Warehouse.
-    // NEVER visible to Store Admin or Cluster Admin.
-    const canAccessAdminRestrictedModules = (isAdmin || isWarehouse) && !isClusterAdmin;
-
-    const isInAllowedList = salesInventoryAccessConfig.allowedEmails
-        .map(email => email.toLowerCase())
-        .includes(userEmail);
-    // Store and warehouse users of backend stores get Sales/Inventory (subject to module permissions)
-    const hasSalesInventoryAccess = isAdmin || isInAllowedList || isStoreAdmin || isWarehouse;
+    // Which pages each role sees is decided only on the Permissions page (hasModule /
+    // hasSubpage below), so ticking or unticking a page there changes this menu.
 
     const activePath = location.pathname;
 
@@ -233,17 +197,11 @@ const Nav = () => {
     const inventoryLinks = [
         { to: "/shoe-sales/items", label: "Items", Icon: List },
         { to: "/shoe-sales/item-groups", label: "Item Groups", Icon: Layers },
-        // Inventory Adjustments: NEVER visible to Store Admin or Cluster Admin
-        ...(canAccessAdminRestrictedModules ? [
-            { to: "/inventory/adjustments", label: "Inventory Adjustments", Icon: SlidersHorizontal },
-        ] : []),
+        { to: "/inventory/adjustments", label: "Inventory Adjustments", Icon: SlidersHorizontal },
         { to: "/inventory/transfer-orders", label: "Transfer Orders", Icon: ArrowLeftRight },
         { to: "/inventory/store-orders", label: "Store Orders", Icon: ShoppingBasket },
-        // Reorder Alerts and Inactive: NEVER visible to Store Admin or Cluster Admin
-        ...(canAccessAdminRestrictedModules ? [
-            { to: "/inventory/reorder-alerts", label: "Reorder Alerts", Icon: AlertTriangle },
-            { to: "/shoe-sales/inactive", label: "Inactive", Icon: FolderClosed }
-        ] : [])
+        { to: "/inventory/reorder-alerts", label: "Reorder Alerts", Icon: AlertTriangle },
+        { to: "/shoe-sales/inactive", label: "Inactive", Icon: FolderClosed }
     ].filter(link => checkSubpage(link.to));
 
     const salesLinks = [
@@ -254,7 +212,7 @@ const Nav = () => {
     const isInventoryActive = inventoryLinks.some((link) => link.to === activePath) ||
                                activePath.startsWith("/shoe-sales/items") ||
                                activePath.startsWith("/shoe-sales/item-groups") ||
-                               (canAccessAdminRestrictedModules && activePath.startsWith("/shoe-sales/inactive")) ||
+                               activePath.startsWith("/shoe-sales/inactive") ||
                                activePath.startsWith("/inventory/store-orders") ||
                                activePath.startsWith("/inventory/transfer-orders");
     const isSalesActive = salesLinks.some((link) => link.to === activePath);
@@ -279,13 +237,11 @@ const Nav = () => {
     const isManageUsersActive = manageUsersLinks.some((link) => link.to === activePath);
 
     const reportsLinks = [
-        ...(hasSalesInventoryAccess ? [
-            { to: "/reports/sales-by-invoice", label: "Sales by Invoice" },
-            { to: "/reports/sales", label: "Sales Report" },
-            { to: "/reports/sales-by-group", label: "Sales by Group" },
-            { to: "/reports/inventory", label: "Inventory Report" },
-            { to: "/reports/aging", label: "Aging Report" },
-        ] : []),
+        { to: "/reports/sales-by-invoice", label: "Sales by Invoice" },
+        { to: "/reports/sales", label: "Sales Report" },
+        { to: "/reports/sales-by-group", label: "Sales by Group" },
+        { to: "/reports/inventory", label: "Inventory Report" },
+        { to: "/reports/aging", label: "Aging Report" },
         { to: "/reports/income-expense", label: "Income & Expense" }
     ].filter(link => checkSubpage(link.to));
     const isReportsActive = reportsLinks.some((link) => link.to === activePath);
@@ -446,107 +402,78 @@ const Nav = () => {
 
                 {/* Menu */}
                 <nav className={`flex-1 min-h-0 overflow-y-auto overflow-x-hidden space-y-1.5 pb-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden ${expanded ? "px-3" : "px-2"}`}>
-                    {/* ── CLUSTER MANAGER: Dashboard + Financial Summary + Reports ── */}
-                    {isClusterManager ? (
-                        <>
-                            {/* Dashboard is the home page every role lands on, so it is always listed */}
-                            {renderSingleItem("/", "Dashboard", LayoutDashboard)}
+                    {/* Dashboard - Home (always listed: every role lands here after login) */}
+                    {renderSingleItem("/", "Dashboard", LayoutDashboard)}
 
-                            {hasModule("financial_summary") && renderSingleItem("/datewisedaybook", "Financial Summary", LineChart)}
+                    {/* Day Book - Standalone */}
+                    {hasModule("daybook") && renderSingleItem("/daybook", "Day Book", BookOpen)}
 
-                            {hasModule("reports") && reportsLinks.length > 0 && renderDropdownItem(
-                                "Reports",
-                                LineChart,
-                                reportsLinks,
-                                isReportsActive,
-                                isReportsOpen,
-                                () => setOpenSection(isReportsOpen ? null : "reports")
-                            )}
-                        </>
-                    ) : (
-                        <>
-                            {/* Dashboard - Home (always listed: every role lands here after login) */}
-                            {renderSingleItem("/", "Dashboard", LayoutDashboard)}
+                    {/* Financial Summary - Standalone */}
+                    {hasModule("financial_summary") && renderSingleItem("/datewisedaybook", "Financial Summary", LineChart)}
 
-                            {/* Day Book - Standalone */}
-                            {hasModule("daybook") && renderSingleItem("/daybook", "Day Book", BookOpen)}
+                    {/* Sales */}
+                    {hasModule("sales") && salesLinks.length > 0 && renderDropdownItem(
+                        "Sales",
+                        ShoppingCart,
+                        salesLinks,
+                        isSalesActive,
+                        isSalesOpen,
+                        () => setOpenSection(isSalesOpen ? null : "sales")
+                    )}
 
-                            {/* Financial Summary - Standalone */}
-                            {hasModule("financial_summary") && renderSingleItem("/datewisedaybook", "Financial Summary", LineChart)}
+                    {/* Inventory */}
+                    {hasModule("inventory") && inventoryLinks.length > 0 && renderDropdownItem(
+                        "Inventory",
+                        Box,
+                        inventoryLinks,
+                        isInventoryActive,
+                        isInventoryOpen,
+                        () => setOpenSection(isInventoryOpen ? null : "inventory")
+                    )}
 
-                            {/* Sales */}
-                            {hasSalesInventoryAccess && hasModule("sales") && salesLinks.length > 0 && renderDropdownItem(
-                                "Sales",
-                                ShoppingCart,
-                                salesLinks,
-                                isSalesActive,
-                                isSalesOpen,
-                                () => setOpenSection(isSalesOpen ? null : "sales")
-                            )}
+                    {/* Purchase */}
+                    {hasModule("purchase") && purchaseLinks.length > 0 && renderDropdownItem(
+                        "Purchase",
+                        Truck,
+                        purchaseLinks,
+                        isPurchaseActive,
+                        isPurchaseOpen,
+                        () => setOpenSection(isPurchaseOpen ? null : "purchase")
+                    )}
 
-                            {/* Inventory */}
-                            {hasSalesInventoryAccess && hasModule("inventory") && inventoryLinks.length > 0 && renderDropdownItem(
-                                "Inventory",
-                                Box,
-                                inventoryLinks,
-                                isInventoryActive,
-                                isInventoryOpen,
-                                () => setOpenSection(isInventoryOpen ? null : "inventory")
-                            )}
+                    {/* Reports */}
+                    {hasModule("reports") && reportsLinks.length > 0 && renderDropdownItem(
+                        "Reports",
+                        LineChart,
+                        reportsLinks,
+                        isReportsActive,
+                        isReportsOpen,
+                        () => setOpenSection(isReportsOpen ? null : "reports")
+                    )}
 
-                            {/* Purchase - NEVER visible to Store Admin or Cluster Admin */}
-                            {canAccessAdminRestrictedModules && hasModule("purchase") && purchaseLinks.length > 0 && renderDropdownItem(
-                                "Purchase",
-                                Truck,
-                                purchaseLinks,
-                                isPurchaseActive,
-                                isPurchaseOpen,
-                                () => setOpenSection(isPurchaseOpen ? null : "purchase")
-                            )}
+                    {/* Standalone Modules: Income, Expenses, Late Closures */}
+                    {hasModule("income") && renderSingleItem("/income", "Income", DollarSign)}
 
-                            {/* Reports */}
-                            {hasModule("reports") && reportsLinks.length > 0 && renderDropdownItem(
-                                "Reports",
-                                LineChart,
-                                reportsLinks,
-                                isReportsActive,
-                                isReportsOpen,
-                                () => setOpenSection(isReportsOpen ? null : "reports")
-                            )}
+                    {hasModule("record_expense") && renderSingleItem("/record-expense", "Record Expense", DollarSign)}
 
-                            {/* Standalone Modules: Income, Expenses, Late Closures */}
-                            {hasModule("income") && renderSingleItem("/income", "Income", DollarSign)}
+                    {hasModule("expenses") && renderSingleItem("/expenses", "Expenses", DollarSign)}
 
-                            {hasModule("record_expense") && !isStoreAdmin && renderSingleItem("/record-expense", "Record Expense", DollarSign)}
+                    {hasModule("late_closures") && renderSingleItem("/pending-closures", "Late Closures", FolderClosed)}
 
-                            {hasModule("expenses") && renderSingleItem("/expenses", "Expenses", DollarSign)}
+                    {/* Close Report */}
+                    {hasModule("close_report") && renderSingleItem("/CloseReport", "Close Report", FolderClosed)}
 
-                            {hasModule("late_closures") && (isAdmin || userRole === "financial_head" || userRole === "financial_admin" || isSuperAdminUser) && renderSingleItem(
-                                "/pending-closures",
-                                "Late Closures",
-                                FolderClosed
-                            )}
+                    {/* Admin Close */}
+                    {hasModule("admin_close") && renderSingleItem("/AdminClose", "Admin Close", ShieldCheck)}
 
-                            {/* Close Report */}
-                            {hasModule("close_report") && (isAdmin || isSuperAdminUser) && renderSingleItem("/CloseReport", "Close Report", FolderClosed)}
-
-                            {/* Admin Close */}
-                            {hasModule("admin_close") && (isAdmin || isSuperAdminUser) && renderSingleItem(
-                                "/AdminClose",
-                                "Admin Close",
-                                ShieldCheck
-                            )}
-
-                            {/* Manage Users — admin only */}
-                            {(isAdmin || isSuperAdminUser) && (hasModule("manage_users") || hasModule("manageUsers")) && manageUsersLinks.length > 0 && renderDropdownItem(
-                                "Manage Users",
-                                Users,
-                                manageUsersLinks,
-                                isManageUsersActive,
-                                isManageUsersOpen,
-                                () => setOpenSection(isManageUsersOpen ? null : "manageUsers")
-                            )}
-                        </>
+                    {/* Manage Users */}
+                    {(hasModule("manage_users") || hasModule("manageUsers")) && manageUsersLinks.length > 0 && renderDropdownItem(
+                        "Manage Users",
+                        Users,
+                        manageUsersLinks,
+                        isManageUsersActive,
+                        isManageUsersOpen,
+                        () => setOpenSection(isManageUsersOpen ? null : "manageUsers")
                     )}
                 </nav>
 

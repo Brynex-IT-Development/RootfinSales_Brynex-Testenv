@@ -7,7 +7,7 @@ import {
   AlertCircle,
   CheckCircle2,
 } from "lucide-react";
-import loginBg from '../assets/login-bg.jpg';
+import loginBg from '../assets/login-bg.png';
 import rootfinLogoText from '../assets/rootfin-logo-text.png';
 import rootfinLogoArrow from '../assets/rootfin-logo-arrow.png';
 import baseUrl from '../api/api';
@@ -187,6 +187,8 @@ const Login = () => {
       className="min-h-screen w-full relative overflow-hidden bg-[#050308] bg-cover bg-center bg-no-repeat flex flex-col lg:flex-row"
       style={{ backgroundImage: `url(${loginBg})` }}
     >
+      {/* Dark overlay to deepen the background image */}
+      <div className="absolute inset-0 bg-black/65 pointer-events-none" aria-hidden="true" />
       {/* Left Column: Logo (top-left) + Tagline (bottom-left) */}
       <div className="flex-1 flex flex-col justify-between p-8 sm:p-12 lg:p-16 relative z-10">
         {/* Top-left Animated RootFin Logo */}

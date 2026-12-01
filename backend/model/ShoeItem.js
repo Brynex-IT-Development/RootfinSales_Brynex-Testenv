@@ -37,11 +37,12 @@ const ShoeItemSchema = new mongoose.Schema(
       type: String,
       trim: true,
     },
+    // Built-in values are "shoe", "shirt" and "other"; custom ones come from the ItemCategory collection.
     category: {
       type: String,
-      enum: ["shirt", "shoe", "other"],
       default: "other",
       trim: true,
+      lowercase: true,
     },
     returnable: {
       type: Boolean,

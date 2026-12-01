@@ -12,6 +12,7 @@ import {
 import baseUrl from "../api/api";
 import { useSidebar } from "../hooks/useSidebar.js";
 import { useActiveStores } from "../utils/storeService.js";
+import { isAdminOrSuperAdmin, normalizeRole } from "../utils/roleUtils";
 import { filterAdminOnlyTransactions } from "../utils/adminTransactionVisibility.js";
 import Header from "../components/Header.jsx";
 import AppSelect from "../components/AppSelect.jsx";
@@ -54,10 +55,10 @@ export default function RecordExpenses() {
     []
   );
 
-  const role = String(currentUser.role || "").toLowerCase();
-  const power = String(currentUser.power || "").toLowerCase();
+  // Admin, Super Admin (role "super_admin" or legacy "superadmin"/power) and the
+  // financial head/admin can view any store.
   const canSelectStore =
-    power === "admin" || ["admin", "superadmin", "financial_head"].includes(role);
+    isAdminOrSuperAdmin(currentUser) || normalizeRole(currentUser.role) === "financial_admin";
   const initialDates = useMemo(getInitialDates, []);
 
   const visibleStores = useMemo(() => {

@@ -45,7 +45,6 @@ const ShoeSalesItemDetailFromGroup = () => {
   const [itemGroup, setItemGroup] = useState(null);
   const [item, setItem] = useState(null);
   const [activeTab, setActiveTab] = useState("Overview");
-  const [stockType, setStockType] = useState("accounting"); // "accounting" or "physical"
   const [showInactiveWarehouses, setShowInactiveWarehouses] = useState(false);
   const [warehouseStocks, setWarehouseStocks] = useState([]);
   const [allWarehouses, setAllWarehouses] = useState([]);
@@ -1392,40 +1391,21 @@ const ShoeSalesItemDetailFromGroup = () => {
 
             {activeTab === "Stocks" && (
               <div className="space-y-6">
-                {/* Stock Location Header */}
-                <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-[#E5E7EB]">
-                  <button
-                    onClick={() => {
-                      navigate(`/shoe-sales/item-groups/${id}/items/${itemId}/stocks?type=${stockType}`);
-                    }}
-                    className="inline-flex items-center gap-2 rounded-lg border border-gray-300 bg-white px-3.5 py-2 text-sm font-semibold text-gray-700 shadow-sm transition-all hover:bg-gray-50 hover:border-gray-400 cursor-pointer"
-                  >
-                    <Plus size={16} className="text-[#F46A43]" />
-                    <span>Add Stock</span>
-                  </button>
-                  <div className="flex items-center gap-2">
+                {/* Stock Location Header - Add Stock only for Admin and Warehouse
+                    (store users cannot open the stock page; it redirects them away) */}
+                {(isAdmin || isWarehouse) && (
+                  <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-[#E5E7EB]">
                     <button
-                      onClick={() => setStockType("accounting")}
-                      className={`h-8 px-3.5 text-xs font-bold uppercase tracking-wider rounded-[10px] border transition-colors cursor-pointer ${
-                        stockType === "accounting"
-                          ? "bg-[#F46A43] text-white border-[#F46A43]"
-                          : "bg-[#EEEEEE] text-[#4B5563] border-[#E5E7EB] hover:bg-[#E2E2E2]"
-                      }`}
+                      onClick={() => {
+                        navigate(`/shoe-sales/item-groups/${id}/items/${itemId}/stocks?type=accounting`);
+                      }}
+                      className="inline-flex items-center gap-2 rounded-lg border border-gray-300 bg-white px-3.5 py-2 text-sm font-semibold text-gray-700 shadow-sm transition-all hover:bg-gray-50 hover:border-gray-400 cursor-pointer"
                     >
-                      Accounting Stock
-                    </button>
-                    <button
-                      onClick={() => setStockType("physical")}
-                      className={`h-8 px-3.5 text-xs font-bold uppercase tracking-wider rounded-[10px] border transition-colors cursor-pointer ${
-                        stockType === "physical"
-                          ? "bg-[#F46A43] text-white border-[#F46A43]"
-                          : "bg-[#EEEEEE] text-[#4B5563] border-[#E5E7EB] hover:bg-[#E2E2E2]"
-                      }`}
-                    >
-                      Physical Stock
+                      <Plus size={16} className="text-[#F46A43]" />
+                      <span>Add Stock</span>
                     </button>
                   </div>
-                </div>
+                )}
 
                 {/* Warehouses Table */}
                 {allWarehouses.length > 0 || warehouseStocks.length > 0 ? (
@@ -1436,17 +1416,14 @@ const ShoeSalesItemDetailFromGroup = () => {
                           <th className="px-5 py-3 text-left text-[11px] font-bold uppercase tracking-wider">
                             Warehouse Name
                           </th>
-                          <th colSpan={3} className="px-5 py-3 text-center text-[11px] font-bold uppercase tracking-wider border-l border-[#333333]">
-                            {stockType === "accounting" ? "Accounting Stock" : "Physical Stock"}
+                          <th colSpan={2} className="px-5 py-3 text-center text-[11px] font-bold uppercase tracking-wider border-l border-[#333333]">
+                            Accounting Stock
                           </th>
                         </tr>
                         <tr className="bg-[#2a2a2a] text-gray-200 border-t border-[#333333]">
                           <th className="px-5 py-2"></th>
                           <th className="px-5 py-2 text-left text-[10px] font-bold uppercase tracking-wider text-gray-300 border-l border-[#333333]">
                             Stock on Hand
-                          </th>
-                          <th className="px-5 py-2 text-left text-[10px] font-bold uppercase tracking-wider text-gray-300 border-l border-[#333333]">
-                            Committed Stock
                           </th>
                           <th className="px-5 py-2 text-left text-[10px] font-bold uppercase tracking-wider text-gray-300 border-l border-[#333333]">
                             Available for Sale
@@ -1457,25 +1434,13 @@ const ShoeSalesItemDetailFromGroup = () => {
                         {warehouseStocks
                           .filter((stock) => true)
                           .map((stock, idx) => {
-                          const accountingOnHand = stock.stockOnHand !== undefined && stock.stockOnHand !== null
+                          const stockOnHandValue = stock.stockOnHand !== undefined && stock.stockOnHand !== null
                             ? parseFloat(stock.stockOnHand)
                             : parseFloat(stock.openingStock || 0);
-                          const accountingCommitted = parseFloat(stock.committedStock || 0);
-                          const accountingAvailable = stock.availableForSale !== undefined && stock.availableForSale !== null
+                          const committed = parseFloat(stock.committedStock || 0);
+                          const availableForSaleValue = stock.availableForSale !== undefined && stock.availableForSale !== null
                             ? parseFloat(stock.availableForSale)
-                            : parseFloat(accountingOnHand - accountingCommitted);
-
-                          const physicalOnHand = stock.physicalStockOnHand !== undefined && stock.physicalStockOnHand !== null
-                            ? parseFloat(stock.physicalStockOnHand)
-                            : parseFloat(stock.physicalOpeningStock || 0);
-                          const physicalCommitted = parseFloat(stock.physicalCommittedStock || 0);
-                          const physicalAvailable = stock.physicalAvailableForSale !== undefined && stock.physicalAvailableForSale !== null
-                            ? parseFloat(stock.physicalAvailableForSale)
-                            : parseFloat(physicalOnHand - physicalCommitted || 0);
-
-                          const stockOnHandValue = stockType === "accounting" ? accountingOnHand : (isNaN(physicalOnHand) ? 0 : physicalOnHand);
-                          const committedStockValue = stockType === "accounting" ? accountingCommitted : (isNaN(physicalCommitted) ? 0 : physicalCommitted);
-                          const availableForSaleValue = stockType === "accounting" ? accountingAvailable : (isNaN(physicalAvailable) ? 0 : physicalAvailable);
+                            : parseFloat(stockOnHandValue - committed);
                           const isMainWarehouse = stock.warehouse === "Warehouse";
                           
                           return (
@@ -1493,9 +1458,6 @@ const ShoeSalesItemDetailFromGroup = () => {
                               <td className="px-5 py-3 whitespace-nowrap text-xs font-mono font-semibold text-[#111827] border-l border-[#E5E7EB]">
                                 {stockOnHandValue.toFixed(2)}
                               </td>
-                              <td className="px-5 py-3 whitespace-nowrap text-xs font-mono font-medium text-[#6B7280] border-l border-[#E5E7EB]">
-                                {committedStockValue.toFixed(2)}
-                              </td>
                               <td className="px-5 py-3 whitespace-nowrap text-xs font-mono font-bold text-emerald-600 border-l border-[#E5E7EB]">
                                 {availableForSaleValue.toFixed(2)}
                               </td>
@@ -1509,14 +1471,18 @@ const ShoeSalesItemDetailFromGroup = () => {
                   <div className="rounded-[10px] border border-[#E5E7EB] bg-white p-12 text-center">
                     <Warehouse size={40} className="mx-auto mb-3 text-[#9CA3AF]" />
                     <p className="text-xs font-bold uppercase tracking-wider text-[#111827] mb-1">No stock locations added yet</p>
-                    <p className="text-xs text-[#6B7280] mb-4">Click "Stock Locations" above to add stocks to warehouses</p>
-                    <button
-                      onClick={() => navigate(`/shoe-sales/item-groups/${id}/items/${itemId}/stocks?type=${stockType}`)}
-                      className="inline-flex items-center gap-1.5 h-9 px-4 rounded-[10px] border border-[#E5E7EB] bg-[#EEEEEE] hover:bg-[#E2E2E2] text-xs font-bold uppercase tracking-wider text-[#111827] shadow-xs transition-colors cursor-pointer"
-                    >
-                      <Plus size={14} className="text-[#6B7280]" />
-                      <span>Add Stock Locations</span>
-                    </button>
+                    {(isAdmin || isWarehouse) && (
+                      <>
+                        <p className="text-xs text-[#6B7280] mb-4">Click "Stock Locations" above to add stocks to warehouses</p>
+                        <button
+                          onClick={() => navigate(`/shoe-sales/item-groups/${id}/items/${itemId}/stocks?type=accounting`)}
+                          className="inline-flex items-center gap-1.5 h-9 px-4 rounded-[10px] border border-[#E5E7EB] bg-[#EEEEEE] hover:bg-[#E2E2E2] text-xs font-bold uppercase tracking-wider text-[#111827] shadow-xs transition-colors cursor-pointer"
+                        >
+                          <Plus size={14} className="text-[#6B7280]" />
+                          <span>Add Stock Locations</span>
+                        </button>
+                      </>
+                    )}
                   </div>
                 )}
 
@@ -1547,17 +1513,14 @@ const ShoeSalesItemDetailFromGroup = () => {
                           <th className="px-5 py-3 text-left text-[11px] font-bold uppercase tracking-wider">
                             Warehouse Name
                           </th>
-                          <th colSpan={3} className="px-5 py-3 text-center text-[11px] font-bold uppercase tracking-wider border-l border-[#333333]">
-                            {stockType === "accounting" ? "Accounting Stock" : "Physical Stock"}
+                          <th colSpan={2} className="px-5 py-3 text-center text-[11px] font-bold uppercase tracking-wider border-l border-[#333333]">
+                            Accounting Stock
                           </th>
                         </tr>
                         <tr className="bg-[#2a2a2a] text-gray-200 border-t border-[#333333]">
                           <th className="px-5 py-2"></th>
                           <th className="px-5 py-2 text-left text-[10px] font-bold uppercase tracking-wider text-gray-300 border-l border-[#333333]">
                             Stock on Hand
-                          </th>
-                          <th className="px-5 py-2 text-left text-[10px] font-bold uppercase tracking-wider text-gray-300 border-l border-[#333333]">
-                            Committed Stock
                           </th>
                           <th className="px-5 py-2 text-left text-[10px] font-bold uppercase tracking-wider text-gray-300 border-l border-[#333333]">
                             Available for Sale
@@ -1572,7 +1535,6 @@ const ShoeSalesItemDetailFromGroup = () => {
                               <span className="text-xs font-bold text-gray-500 uppercase">Inactive Warehouse</span>
                             </div>
                           </td>
-                          <td className="px-5 py-3 whitespace-nowrap text-xs font-mono text-gray-500 border-l border-[#E5E7EB]">0.00</td>
                           <td className="px-5 py-3 whitespace-nowrap text-xs font-mono text-gray-500 border-l border-[#E5E7EB]">0.00</td>
                           <td className="px-5 py-3 whitespace-nowrap text-xs font-mono font-medium text-gray-500 border-l border-[#E5E7EB]">0.00</td>
                         </tr>

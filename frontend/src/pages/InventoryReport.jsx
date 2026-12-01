@@ -456,7 +456,7 @@ const InventoryReport = () => {
           <span className="font-bold text-gray-900">{totalItems}</span> items
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="no-print flex items-center gap-3">
           <div className="flex items-center gap-2">
             <span className="text-gray-600">Items per page:</span>
             <AppSelect

@@ -1,6 +1,6 @@
 import { useState, useEffect } from "react";
 import baseUrl from "../api/api";
-import { normalizeRole, isSuperAdmin, isAdmin } from "./roleUtils";
+import { normalizeRole, isSuperAdmin } from "./roleUtils";
 
 export const ALL_MODULE_DEFINITIONS = [
     {
@@ -304,10 +304,43 @@ export const getDefaultPermissionsForRole = (role) => {
 
 const CACHE_KEY = "rootfin_role_permissions";
 
+// The Dashboard ("/") is the home page every role lands on after login and it can
+// never be blocked, so it is always granted regardless of saved role permissions.
+export const ALWAYS_ON_MODULES = ["dashboard"];
+
+// Only the Super Admin always has every page (so the Permissions page can never be locked
+// away). Every other role — Admin and Warehouse Admin included — gets exactly the pages
+// ticked for it on the Permissions page.
+export const FULL_ACCESS_ROLES = ["super_admin"];
+
+// Role used for permission lookups: the role, or the legacy `power` field for older
+// accounts that only have that (e.g. power "admin" with no role).
+const permissionRoleOf = (user) => normalizeRole(user?.role || user?.power);
+
+// Permissions saved before the Day Book moved from "/" to "/daybook" store the
+// Day Book page as "/" (the Dashboard's path). Read them as "/daybook".
+const normalizeRolePermissions = (perms) => {
+    if (!perms || typeof perms !== "object") return perms;
+    const daybook = perms.daybook;
+    if (!daybook || !Array.isArray(daybook.subpages) || !daybook.subpages.includes("/")) return perms;
+    return {
+        ...perms,
+        daybook: {
+            ...daybook,
+            subpages: [...new Set(daybook.subpages.map((p) => (p === "/" ? "/daybook" : p)))]
+        }
+    };
+};
+
+const normalizeAllPermissions = (all) => {
+    if (!all || typeof all !== "object") return all;
+    return Object.fromEntries(Object.entries(all).map(([role, perms]) => [role, normalizeRolePermissions(perms)]));
+};
+
 export const getCachedPermissions = () => {
     try {
         const raw = localStorage.getItem(CACHE_KEY);
-        if (raw) return JSON.parse(raw);
+        if (raw) return normalizeAllPermissions(JSON.parse(raw));
     } catch (e) {
         // ignore JSON parse error
     }
@@ -321,9 +354,10 @@ export const fetchAllPermissions = async () => {
         if (res.ok) {
             const data = await res.json();
             if (data.permissions) {
-                localStorage.setItem(CACHE_KEY, JSON.stringify(data.permissions));
-                window.dispatchEvent(new CustomEvent("rootfin-permissions-updated", { detail: data.permissions }));
-                return data.permissions;
+                const permissions = normalizeAllPermissions(data.permissions);
+                localStorage.setItem(CACHE_KEY, JSON.stringify(permissions));
+                window.dispatchEvent(new CustomEvent("rootfin-permissions-updated", { detail: permissions }));
+                return permissions;
             }
         }
     } catch (err) {
@@ -363,9 +397,10 @@ export const saveRolePermissions = async (role, permissions, updatedBy = "super_
 
 export const hasModuleAccess = (user, moduleKey) => {
     if (!user) return false;
-    if (isSuperAdmin(user) || isAdmin(user)) return true;
+    if (isSuperAdmin(user)) return true;
+    if (ALWAYS_ON_MODULES.includes(moduleKey)) return true;
 
-    const role = normalizeRole(user.role);
+    const role = permissionRoleOf(user);
     const cached = getCachedPermissions();
     const rolePerms = cached?.[role] || getDefaultPermissionsForRole(role);
 
@@ -417,9 +452,10 @@ export const hasSubpageAccess = (user, path) => {
         return isSuperAdmin(user);
     }
 
-    if (isSuperAdmin(user) || isAdmin(user)) return true;
+    if (isSuperAdmin(user)) return true;
+    if (path === "/") return true; // Dashboard (always on)
 
-    const role = normalizeRole(user.role);
+    const role = permissionRoleOf(user);
     const cached = getCachedPermissions();
     const rolePerms = cached?.[role] || getDefaultPermissionsForRole(role);
 
@@ -455,21 +491,38 @@ export const usePermissions = (user) => {
     const [permissions, setPermissions] = useState(() => getCachedPermissions() || {});
 
     useEffect(() => {
-        fetchAllPermissions().then(data => {
-            if (data) setPermissions(data);
+        let alive = true;
+        // Re-read the permissions from the server when the menu mounts, whenever the tab
+        // comes back into focus, and every minute — so pages unticked on the Permissions
+        // page disappear from an open session too, not only after a full reload.
+        const refresh = () => fetchAllPermissions().then(data => {
+            if (alive && data) setPermissions(data);
         });
+        refresh();
 
         const handleUpdate = (e) => {
             if (e.detail) {
                 setPermissions(e.detail);
             }
         };
+        const handleVisible = () => {
+            if (document.visibilityState === "visible") refresh();
+        };
+        const timer = window.setInterval(refresh, 60000);
 
         window.addEventListener("rootfin-permissions-updated", handleUpdate);
-        return () => window.removeEventListener("rootfin-permissions-updated", handleUpdate);
+        window.addEventListener("focus", refresh);
+        document.addEventListener("visibilitychange", handleVisible);
+        return () => {
+            alive = false;
+            window.clearInterval(timer);
+            window.removeEventListener("rootfin-permissions-updated", handleUpdate);
+            window.removeEventListener("focus", refresh);
+            document.removeEventListener("visibilitychange", handleVisible);
+        };
     }, []);
 
-    const role = normalizeRole(user?.role);
+    const role = permissionRoleOf(user);
     const activeRolePerms = permissions[role] || getDefaultPermissionsForRole(role);
 
     return {

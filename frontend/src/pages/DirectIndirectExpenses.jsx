@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { useSidebar } from "../hooks/useSidebar.js";
 import { useActiveStores } from "../utils/storeService.js";
+import { isAdminOrSuperAdmin, normalizeRole } from "../utils/roleUtils";
 import Header from "../components/Header.jsx";
 import {
   IMAGE_CONFIG,
@@ -304,10 +305,11 @@ const DirectIndirectExpenses = ({ initialType = "direct" }) => {
     () => JSON.parse(localStorage.getItem("rootfinuser")) || {},
     []
   );
-  const isAdmin = (currentusers.power || "").toLowerCase() === "admin" || (currentusers.role || "").toLowerCase() === "admin";
-  const isSuperAdmin = (currentusers.role || "").toLowerCase() === "superadmin";
-  const isFinancialHead = (currentusers.role || "").toLowerCase() === "financial_head";
-  const canSelectStore = isAdmin || isSuperAdmin || isFinancialHead;
+  // Admin, Super Admin (role "super_admin" or legacy "superadmin"/power) and the
+  // financial head/admin record accountant entries for any branch.
+  const isAdmin = isAdminOrSuperAdmin(currentusers);
+  const isFinancialHead = normalizeRole(currentusers.role) === "financial_admin";
+  const canSelectStore = isAdmin || isFinancialHead;
 
   const selectableStores = useMemo(() => {
     const source = activeStores.length > 0 ? activeStores : fallbackLocations;

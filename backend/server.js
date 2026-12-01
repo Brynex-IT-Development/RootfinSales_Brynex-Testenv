@@ -29,6 +29,7 @@ import InventoryReportRoutes from "./route/InventoryReportRoutes.js";
 import ReorderAlertRoutes from "./route/ReorderAlertRoutes.js";
 import ManufacturerRoutes from "./route/ManufacturerRoutes.js";
 import BrandRoutes from "./route/BrandRoutes.js";
+import ItemCategoryRoutes from "./route/ItemCategoryRoutes.js";
 import ExpenseTargetRoutes from "./route/ExpenseTargetRoutes.js";
 import PublicProductRoutes from "./route/PublicProductRoutes.js";
 import PermissionRoutes from "./route/PermissionRoutes.js";
@@ -49,8 +50,8 @@ setupSwagger(app);
 
 // ── middleware ──────────────────────────────────────────────
 // 🛠️ Increase body size limit for large base64 attachments
-app.use(express.json({ limit: "10mb" }));
-app.use(express.urlencoded({ extended: true, limit: "10mb" }));
+app.use(express.json({ limit: "25mb" }));
+app.use(express.urlencoded({ extended: true, limit: "25mb" }));
 app.use(cookieParser());
 
 // Subscription: once it has expired the whole app becomes read-only
@@ -143,6 +144,7 @@ app.use("/api/reports/inventory", InventoryReportRoutes);
 app.use("/api",     ReorderAlertRoutes);
 app.use("/api",     ManufacturerRoutes);
 app.use("/api",     BrandRoutes);
+app.use("/api",     ItemCategoryRoutes);
 app.use("/api/expense-targets", ExpenseTargetRoutes);
 app.use("/api/permissions", PermissionRoutes);
 app.use("/api/notifications", NotificationRoutes);

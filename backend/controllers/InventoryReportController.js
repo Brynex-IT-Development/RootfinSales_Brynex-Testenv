@@ -1402,29 +1402,64 @@ export const getInventoryAging = async (req, res) => {
     });
 
     // Index sales by item and warehouse so the report can distinguish items
-    // with sales history from stock that has never sold. Multiple identifiers
-    // point to the same aggregate to support standalone items and group variants.
-    const salesHistoryMap = new Map();
+    // with sales history from stock that has never sold.
+    //
+    // A sale line is attributed to exactly ONE product:
+    //   1. by item id (standalone item _id or group variant _id) when it is a known item,
+    //   2. otherwise by SKU,
+    //   3. otherwise (legacy lines with neither) by name, but only when that name belongs
+    //      to a single product. Several products can share a name (e.g. ten "Chain" items
+    //      with different SKUs); matching on name marked all of them sold when one was sold.
     const normalizeIdentity = (value) =>
       (value || "").toString().trim().toLowerCase().replace(/\s+/g, " ");
 
-    const getSalesAliases = (item, normalizedWarehouse) => {
-      if (!item || !normalizedWarehouse) return [];
+    const knownItemIds = new Set();
+    const itemNameCounts = new Map();
+    const registerItemIdentity = (item) => {
+      if (!item) return;
+      const id = normalizeIdentity(item._id || item.id);
+      if (id) knownItemIds.add(id);
+      const name = normalizeIdentity(item.itemName || item.name);
+      if (name) itemNameCounts.set(name, (itemNameCounts.get(name) || 0) + 1);
+    };
+    standaloneItems.forEach(registerItemIdentity);
+    itemGroups.forEach(g => {
+      const variants = Array.isArray(g.itemsList) && g.itemsList.length > 0
+        ? g.itemsList
+        : (Array.isArray(g.items) ? g.items : []);
+      if (variants.length > 0) variants.forEach(registerItemIdentity);
+      else registerItemIdentity({ _id: g._id, itemName: g.name || g.groupName });
+    });
 
-      const ids = [item._id, item.id, item.itemId]
-        .map(normalizeIdentity)
-        .filter(Boolean)
-        .map(value => `id:${value}@${normalizedWarehouse}`);
-      const skus = [item.sku, item.itemSku]
-        .map(normalizeIdentity)
-        .filter(Boolean)
-        .map(value => `sku:${value}@${normalizedWarehouse}`);
-      const names = [item.itemName, item.name, item.item]
-        .map(normalizeIdentity)
-        .filter(Boolean)
-        .map(value => `name:${value}@${normalizedWarehouse}`);
+    const salesById = new Map();   // `${id}@${warehouse}`   -> aggregate
+    const salesBySku = new Map();  // `${sku}@${warehouse}`  -> aggregate (lines without a known id)
+    const salesByName = new Map(); // `${name}@${warehouse}` -> aggregate (lines without id and sku)
 
-      return [...new Set([...ids, ...skus, ...names])];
+    const addSale = (map, key, quantity, value, date) => {
+      const aggregate = map.get(key) || { soldQuantity: 0, soldValue: 0, lastSaleDate: null };
+      aggregate.soldQuantity += quantity;
+      aggregate.soldValue += value;
+      if (!aggregate.lastSaleDate || date > aggregate.lastSaleDate) aggregate.lastSaleDate = date;
+      map.set(key, aggregate);
+    };
+
+    const getSalesInfo = (item, normalizedWarehouse) => {
+      const result = { soldQuantity: 0, soldValue: 0, lastSaleDate: null };
+      const merge = (aggregate) => {
+        if (!aggregate) return;
+        result.soldQuantity += aggregate.soldQuantity;
+        result.soldValue += aggregate.soldValue;
+        if (aggregate.lastSaleDate && (!result.lastSaleDate || aggregate.lastSaleDate > result.lastSaleDate)) {
+          result.lastSaleDate = aggregate.lastSaleDate;
+        }
+      };
+      const id = normalizeIdentity(item._id || item.id);
+      const sku = normalizeIdentity(item.sku);
+      const name = normalizeIdentity(item.itemName || item.name);
+      if (id) merge(salesById.get(`${id}@${normalizedWarehouse}`));
+      if (sku) merge(salesBySku.get(`${sku}@${normalizedWarehouse}`));
+      if (name && itemNameCounts.get(name) === 1) merge(salesByName.get(`${name}@${normalizedWarehouse}`));
+      return result;
     };
 
     salesInvoices.forEach(invoice => {
@@ -1449,26 +1484,19 @@ export const getInventoryAging = async (req, res) => {
         if (quantity <= 0) return;
 
         const itemData = lineItem.itemData || {};
-        const aliases = getSalesAliases({
-          _id: itemData._id || itemData.id || lineItem.itemId,
-          sku: itemData.sku || lineItem.itemSku,
-          itemName: itemData.itemName || itemData.name || lineItem.item,
-        }, invoiceWarehouse);
-        if (aliases.length === 0) return;
-
-        let aggregate = aliases.map(alias => salesHistoryMap.get(alias)).find(Boolean);
-        if (!aggregate) {
-          aggregate = { soldQuantity: 0, soldValue: 0, lastSaleDate: null };
-        }
-
-        aggregate.soldQuantity += quantity;
-        aggregate.soldValue += parseFloat(lineItem.amount) ||
+        const lineId = normalizeIdentity(itemData._id || itemData.id || lineItem.itemId);
+        const lineSku = normalizeIdentity(itemData.sku || lineItem.itemSku);
+        const lineName = normalizeIdentity(itemData.itemName || itemData.name || lineItem.item);
+        const lineValue = parseFloat(lineItem.amount) ||
           ((parseFloat(lineItem.rate) || 0) * quantity);
-        if (!aggregate.lastSaleDate || invoiceDate > aggregate.lastSaleDate) {
-          aggregate.lastSaleDate = invoiceDate;
-        }
 
-        aliases.forEach(alias => salesHistoryMap.set(alias, aggregate));
+        if (lineId && knownItemIds.has(lineId)) {
+          addSale(salesById, `${lineId}@${invoiceWarehouse}`, quantity, lineValue, invoiceDate);
+        } else if (lineSku) {
+          addSale(salesBySku, `${lineSku}@${invoiceWarehouse}`, quantity, lineValue, invoiceDate);
+        } else if (lineName) {
+          addSale(salesByName, `${lineName}@${invoiceWarehouse}`, quantity, lineValue, invoiceDate);
+        }
       });
     });
 
@@ -1561,23 +1589,26 @@ export const getInventoryAging = async (req, res) => {
           return matchesWarehouse(ws.warehouse, targetWh);
         });
 
-        const currentQty = matchingStocks.reduce((sum, ws) => {
-          return sum + (parseFloat(ws.stockOnHand ?? ws.availableForSale ?? 0) || 0);
-        }, 0);
-
-        if (matchingStocks.length === 0 || currentQty <= 0) {
+        if (matchingStocks.length === 0) {
           return;
         }
+
+        // Current stock already reflects sales (invoices deduct stockOnHand when saved).
+        const currentQty = Math.max(0, matchingStocks.reduce((sum, ws) => {
+          return sum + (parseFloat(ws.stockOnHand ?? ws.availableForSale ?? 0) || 0);
+        }, 0));
 
         const normalizedTarget = normalizeWarehouseName(targetWh) || targetWh;
         const targetVariations = getWarehouseNameVariations(targetWh);
 
-        const salesAliases = getSalesAliases(item, normalizedTarget);
-        const salesInfo = salesAliases.map(alias => salesHistoryMap.get(alias)).find(Boolean) || {
-          soldQuantity: 0,
-          soldValue: 0,
-          lastSaleDate: null,
-        };
+        const salesInfo = getSalesInfo(item, normalizedTarget);
+
+        // Keep sold-out rows (stock 0 after sales) so the report shows the stock going
+        // down to 0 instead of the product disappearing; "In Stock Only" hides them.
+        // Entries that are empty and never sold here are still left out.
+        if (currentQty <= 0 && salesInfo.soldQuantity <= 0) {
+          return;
+        }
 
         if (salesStatus === "sold" && salesInfo.soldQuantity <= 0) {
           return;

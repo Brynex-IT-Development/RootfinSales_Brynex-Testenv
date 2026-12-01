@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import SingleImageUpload from "../components/SingleImageUpload";
+import AttachmentUploader from "../components/AttachmentUploader";
 import baseUrl from "../api/api";
 import { BsBank2 } from "react-icons/bs";
 import { MdCurrencyRupee } from "react-icons/md";
@@ -88,7 +88,7 @@ const Income = () => {
   const [cashAmount, setCashAmount] = useState("");
   const [bankAmount, setBankAmount] = useState("");
   const [upiAmount, setUpiAmount] = useState("");
-  const [attachmentFile, setAttachmentFile] = useState(null);
+  const [attachments, setAttachments] = useState([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   useEffect(() => {
@@ -180,7 +180,9 @@ const Income = () => {
       paymentMethod: splitPayment ? "split" : paymentMethod,
       quantity: selectedCategory.value === "shoe sales" ? quantity : "",
       date: currentDate(),
-      attachment: attachmentFile?.base64 || null,
+      // First receipt also goes in `attachment` for older readers; all receipts in `attachments`
+      attachment: attachments[0]?.base64 || null,
+      attachments: attachments.map((file) => file.base64),
     };
 
     try {
@@ -200,7 +202,7 @@ const Income = () => {
         setUpiAmount("");
         setRemark("");
         setQuantity("");
-        setAttachmentFile(null);
+        setAttachments([]);
       }
     } catch {
       alert("Failed to create transaction.");
@@ -212,7 +214,7 @@ const Income = () => {
   const handleCancel = () => {
     setAmount("");
     setRemark("");
-    setAttachmentFile(null);
+    setAttachments([]);
     setQuantity("");
     setCashAmount("");
     setBankAmount("");
@@ -477,12 +479,8 @@ const Income = () => {
                 </div>
 
                 <div>
-                  <p className="rf-field-label">Attachment (Optional)</p>
-                  <SingleImageUpload
-                    onImageSelect={setAttachmentFile}
-                    existingImage={attachmentFile}
-                    variant="expense-card"
-                  />
+                  <p className="rf-field-label">Attachments (Optional)</p>
+                  <AttachmentUploader files={attachments} onChange={setAttachments} disabled={isSubmitting} />
                 </div>
               </div>
 

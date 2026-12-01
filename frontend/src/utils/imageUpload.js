@@ -102,18 +102,26 @@ const canvasToBlob = (canvas, type, quality) =>
 const compressImageFile = async (file) => {
   const originalSize = file.size;
   const base64 = await fileToBase64(file);
-  const canCompress = ['image/jpeg', 'image/png', 'image/webp'].includes(file.type);
+  const original = { base64, size: file.size, originalSize, compressed: false, type: file.type };
+  // Any image the browser can decode is compressed (GIF, and HEIC on Safari, included).
+  const canCompress = (file.type || '').startsWith('image/');
 
   if (!canCompress || file.size <= IMAGE_CONFIG.TARGET_FILE_SIZE) {
-    return { base64, size: file.size, originalSize, compressed: false };
+    return original;
   }
 
-  const image = await new Promise((resolve, reject) => {
-    const element = new Image();
-    element.onload = () => resolve(element);
-    element.onerror = () => reject(new Error('Unable to decode image for compression'));
-    element.src = base64;
-  });
+  let image;
+  try {
+    image = await new Promise((resolve, reject) => {
+      const element = new Image();
+      element.onload = () => resolve(element);
+      element.onerror = () => reject(new Error('Unable to decode image for compression'));
+      element.src = base64;
+    });
+  } catch {
+    // e.g. HEIC in a browser that cannot decode it: keep the original file
+    return original;
+  }
 
   const scale = Math.min(
     1,
@@ -125,15 +133,22 @@ const compressImageFile = async (file) => {
   const context = canvas.getContext('2d');
   context.drawImage(image, 0, 0, canvas.width, canvas.height);
 
+  // Safari (iPhone/iPad) cannot encode WebP and silently returns a much larger PNG,
+  // which made every photo look "not compressible". Fall back to JPEG there.
+  let outputType = 'image/webp';
   let quality = 0.86;
-  let blob = await canvasToBlob(canvas, 'image/webp', quality);
+  let blob = await canvasToBlob(canvas, outputType, quality);
+  if (blob && blob.type !== 'image/webp') {
+    outputType = 'image/jpeg';
+    blob = await canvasToBlob(canvas, outputType, quality);
+  }
   while (blob && blob.size > IMAGE_CONFIG.TARGET_FILE_SIZE && quality > 0.45) {
     quality -= 0.08;
-    blob = await canvasToBlob(canvas, 'image/webp', quality);
+    blob = await canvasToBlob(canvas, outputType, quality);
   }
 
   if (!blob || blob.size >= file.size) {
-    return { base64, size: file.size, originalSize, compressed: false };
+    return original;
   }
 
   return {
@@ -141,6 +156,7 @@ const compressImageFile = async (file) => {
     size: blob.size,
     originalSize,
     compressed: true,
+    type: blob.type || outputType,
   };
 };
 
@@ -179,7 +195,7 @@ export const processImageFiles = async (files) => {
         size: processed.size,
         originalSize: processed.originalSize,
         compressed: processed.compressed,
-        type: processed.compressed ? 'image/webp' : file.type,
+        type: processed.type || file.type,
       });
     } catch {
       errors.push(`${file.name}: Failed to process image`);

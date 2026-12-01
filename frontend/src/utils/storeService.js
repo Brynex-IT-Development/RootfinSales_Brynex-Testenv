@@ -302,6 +302,19 @@ export const getUserStoreName = (user, stores = getActiveStores()) =>
   (user?.storeName || "").toString().trim() ||
   "";
 
+/**
+ * True when two store names/codes refer to the same store: compared by the backend
+ * store's locCode when both are known, otherwise by name ignoring case/spaces/punctuation
+ * (so "Store 1", "store 1" and "Store1" match, but "Store 1" never matches "Store 10").
+ */
+export const isSameStore = (a, b, stores = getActiveStores()) => {
+  if (!a || !b) return false;
+  const storeA = findStore(a, stores);
+  const storeB = findStore(b, stores);
+  if (storeA && storeB) return String(storeA.locCode) === String(storeB.locCode);
+  return normStoreName(a) !== "" && normStoreName(a) === normStoreName(b);
+};
+
 /** True when the name/locCode belongs to a warehouse-type store (from the backend). */
 export const isWarehouseStore = (nameOrCode, stores) => findStore(nameOrCode, stores)?.storeType === "warehouse";
 

@@ -431,7 +431,14 @@ const Dashboard = () => {
     if (isPrivileged) {
       return [{ value: "all", label: "All Stores" }, ...opts];
     }
-    return opts.length > 0 ? opts : [{ value: userLocCode || "all", label: currentUser?.storeName || currentUser?.username || "My Store" }];
+    // Store users only ever see their own store's figures (the backend scopes the data
+    // to userLocCode), so the dropdown lists just that store — not every store/warehouse.
+    const ownStore = opts.filter(
+      (o) => userLocCode && o.value.toLowerCase() === userLocCode.toLowerCase()
+    );
+    return ownStore.length > 0
+      ? ownStore
+      : [{ value: userLocCode || "all", label: currentUser?.storeName || currentUser?.username || "My Store" }];
   }, [dashboardData.stores, activeStores, isPrivileged, userLocCode, currentUser]);
 
   // Filtered Daybook Status rows

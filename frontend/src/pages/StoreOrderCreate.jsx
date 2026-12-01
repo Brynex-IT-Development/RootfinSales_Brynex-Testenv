@@ -8,7 +8,8 @@ import Header from "../components/Header";
 import baseUrl from "../api/api";
 import { mapLocNameToWarehouse as mapWarehouse } from "../utils/warehouseMapping";
 import useSidebar from "../hooks/useSidebar";
-import { getActiveStores, getUserStoreName } from "../utils/storeService";
+import { getActiveStores, getUserStoreName, isSameStore, isWarehouseStore } from "../utils/storeService";
+import { isAdminOrSuperAdmin } from "../utils/roleUtils";
 
 const Label = ({ children, required = false }) => (
   <label className="block text-xs font-medium text-gray-700 mb-1.5">
@@ -185,7 +186,7 @@ const ItemDropdown = ({ rowId, value, onChange, storeWarehouse, onStockFetched, 
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(false);
   const [selectedItem, setSelectedItem] = useState(null);
-  const [dropdownPos, setDropdownPos] = useState({ top: 0, left: 0, width: 0 });
+  const [dropdownPos, setDropdownPos] = useState({ top: 0, left: 0, width: 0, maxHeight: 420, openUp: false });
   const [displayedCount, setDisplayedCount] = useState(20);
   const ITEMS_PER_PAGE = 20;
 
@@ -393,13 +394,29 @@ const ItemDropdown = ({ rowId, value, onChange, storeWarehouse, onStockFetched, 
     fetchStock();
   }, [selectedItem, storeWarehouse, API_URL]);
 
+  // Open below the field when there is room, otherwise above it (rows near the bottom
+  // of the screen used to get half of the list cut off). The height is capped to the
+  // space available on the chosen side.
   const updatePos = () => {
     if (!buttonRef.current) return;
     const rect = buttonRef.current.getBoundingClientRect();
+    const GAP = 6;
+    const MARGIN = 12;
+    const PREFERRED_HEIGHT = 420;
+    const viewportHeight = window.innerHeight;
+    const viewportWidth = window.innerWidth;
+    const spaceBelow = viewportHeight - rect.bottom - GAP - MARGIN;
+    const spaceAbove = rect.top - GAP - MARGIN;
+    const openUp = spaceBelow < Math.min(PREFERRED_HEIGHT, 280) && spaceAbove > spaceBelow;
+    const maxHeight = Math.max(160, Math.min(PREFERRED_HEIGHT, openUp ? spaceAbove : spaceBelow));
+    const width = Math.min(Math.max(rect.width, 500), viewportWidth - 2 * MARGIN);
     setDropdownPos({
-      top: rect.bottom + 6,
-      left: rect.left,
-      width: Math.max(rect.width, 500),
+      top: openUp ? undefined : rect.bottom + GAP,
+      bottom: openUp ? viewportHeight - rect.top + GAP : undefined,
+      left: Math.max(MARGIN, Math.min(rect.left, viewportWidth - width - MARGIN)),
+      width,
+      maxHeight,
+      openUp,
     });
   };
 
@@ -465,44 +482,15 @@ const ItemDropdown = ({ rowId, value, onChange, storeWarehouse, onStockFetched, 
     setDisplayedCount(ITEMS_PER_PAGE);
   }, [searchTerm]);
 
+  // Stock of this item in the selected store only. The item-groups list returns every
+  // location's stock, so match the store exactly (by store code) — never the total of
+  // all stores, and never a different store with a similar name ("Store 1" vs "Store 10").
   const getStockOnHand = (item, warehouse) => {
-    if (!item) return 0;
-    
-    // Normalize warehouse using mapping utility
-    const normalizedWarehouse = mapWarehouse(warehouse);
-    const warehouseLower = (normalizedWarehouse || warehouse || "").toLowerCase().trim();
-    const warehouseBase = warehouseLower.replace(/\s*branch\s*$/i, "").trim();
-    
-    if (item.warehouseStocks && Array.isArray(item.warehouseStocks) && item.warehouseStocks.length > 0) {
-      const warehouseStock = item.warehouseStocks.find(ws => {
-        if (!ws.warehouse) return false;
-        const wsWarehouseRaw = ws.warehouse.toString().trim();
-        const normalizedWs = mapWarehouse(wsWarehouseRaw);
-        const wsWarehouse = (normalizedWs || wsWarehouseRaw).toLowerCase().trim();
-        const wsBase = wsWarehouse.replace(/\s*branch\s*$/i, "").trim();
-        
-        // Exact match after normalization
-        if (wsWarehouse === warehouseLower) return true;
-        
-        // Base name match
-        if (wsBase && warehouseBase && wsBase === warehouseBase) return true;
-        
-        // Partial match
-        if (wsWarehouse.includes(warehouseLower) || warehouseLower.includes(wsWarehouse)) return true;
-        if (wsWarehouse.includes(warehouseBase) || warehouseBase.includes(wsWarehouse)) return true;
-        return false;
-      });
-      
-      if (warehouseStock && warehouseStock.stockOnHand !== undefined) {
-        return parseFloat(warehouseStock.stockOnHand) || 0;
-      }
-    }
-    
-    if (item.stock !== undefined && item.stock !== null) {
-      return parseFloat(item.stock) || 0;
-    }
-    
-    return 0;
+    if (!item || !warehouse) return 0;
+    const stocks = Array.isArray(item.warehouseStocks) ? item.warehouseStocks : [];
+    return stocks
+      .filter((ws) => ws?.warehouse && isSameStore(ws.warehouse, warehouse))
+      .reduce((sum, ws) => sum + (parseFloat(ws.stockOnHand) || 0), 0);
   };
 
   const dropdownPortal = isOpen ? (
@@ -511,12 +499,13 @@ const ItemDropdown = ({ rowId, value, onChange, storeWarehouse, onStockFetched, 
       style={{
         position: "fixed",
         top: dropdownPos.top,
+        bottom: dropdownPos.bottom,
         left: dropdownPos.left,
         width: dropdownPos.width,
         zIndex: 999999,
       }}
     >
-      <div className="rounded-xl shadow-xl bg-white border border-[#d7dcf5] flex flex-col" style={{ width: '500px', maxWidth: '90vw', maxHeight: '70vh' }}>
+      <div className="rounded-xl shadow-xl bg-white border border-[#d7dcf5] flex flex-col" style={{ width: '100%', maxHeight: dropdownPos.maxHeight }}>
         <div className="flex items-center gap-2 border-b border-[#e2e8f0] px-3 py-2.5 bg-[#fafbff]">
           <Search size={14} className="text-[#94a3b8]" />
           <input
@@ -633,10 +622,15 @@ const StoreOrderCreate = () => {
   const userStr = localStorage.getItem("rootfinuser");
   const user = userStr ? JSON.parse(userStr) : null;
   const userId = user?.email || user?._id || user?.id || "";
-  const isAdmin = user?.power === "admin";
-  const isWarehouseUser = user?.power === "warehouse";
-  const isStoreUser = !isAdmin && !isWarehouseUser;
+  const userRole = (user?.role || "").toLowerCase().trim();
+  const userPower = (user?.power || "").toLowerCase().trim();
   const userLocCode = user?.locCode || "";
+  // Role-based admins (super_admin/admin) have no `power` field, so check the role too.
+  const isAdmin = isAdminOrSuperAdmin(user) || userPower === "admin" || userPower === "super_admin";
+  const isWarehouseUser = !isAdmin && (
+    userPower === "warehouse" || userRole === "warehouse_admin" || (Boolean(userLocCode) && isWarehouseStore(userLocCode))
+  );
+  const isStoreUser = !isAdmin && !isWarehouseUser;
   
   // Fallback locations mapping
   const fallbackLocations = [];
@@ -662,7 +656,10 @@ const StoreOrderCreate = () => {
   const [reason, setReason] = useState("");
   // Branch stores (non-warehouse) from the backend store list
   const branchStoreNames = getActiveStores().filter((st) => st.storeType !== "warehouse").map((st) => st.locName).filter(Boolean);
-  const [storeWarehouse, setStoreWarehouse] = useState(() => branchStoreNames[0] || "");
+  // Store users order for their own store (read-only); others start with the first branch.
+  const [storeWarehouse, setStoreWarehouse] = useState(() =>
+    (isStoreUser && userWarehouse) ? userWarehouse : (branchStoreNames[0] || "")
+  );
   const [tableRows, setTableRows] = useState([{ 
     id: 1, 
     item: null, 
@@ -710,13 +707,14 @@ const StoreOrderCreate = () => {
     fetchNextOrderNumber();
   }, [isEditMode, API_URL, orderNumber]);
 
-  // Set default store warehouse for store users (read-only for them)
+  // Store users always order for their own store (read-only for them). Previously this
+  // only ran when the field was empty, but it starts as the first branch ("Store 1"), so a
+  // store 2 user's order showed — and was saved for — Store 1.
   useEffect(() => {
-    if (!isEditMode && !isAdmin && !isWarehouseUser && userWarehouse && !storeWarehouse) {
+    if (!isEditMode && isStoreUser && userWarehouse && storeWarehouse !== userWarehouse) {
       setStoreWarehouse(userWarehouse);
-      console.log(`📍 Auto-setting store warehouse to user's warehouse: "${userWarehouse}"`);
     }
-  }, [isEditMode, isAdmin, isWarehouseUser, userWarehouse, storeWarehouse]);
+  }, [isEditMode, isStoreUser, userWarehouse, storeWarehouse]);
   
   // Clear selected items when store warehouse changes (only in create mode)
   useEffect(() => {

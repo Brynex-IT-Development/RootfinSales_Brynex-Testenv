@@ -74,7 +74,7 @@ export const getOptimizedTransactions = async (req, res) => {
           attachmentFilename: "$attachment.filename"
         }
       },
-      { $project: { attachment: 0 } }
+      { $project: { attachment: 0, additionalAttachments: 0 } }
     ];
 
     const transactions = await Transaction.aggregate(pipeline);
@@ -111,6 +111,11 @@ export const getOptimizedTransactions = async (req, res) => {
 };
 import { nextInvoice } from "../utlis/nextInvoice.js";
 import parseBase64  from "../utlis/parseBase64.js";  
+
+// Receipts per income/expense entry. Photos are compressed in the browser (~1.5 MB each);
+// the total cap keeps the transaction document well under MongoDB's 16 MB limit.
+const MAX_ATTACHMENTS = 5;
+const MAX_TOTAL_ATTACHMENT_BYTES = 12 * 1024 * 1024;
 // CommonJS style
 
 
@@ -137,8 +142,14 @@ export const CreatePayment = async (req, res) => {
       date,
       invoiceNo,        // may be omitted
       isSecurityReturn,
-      attachment        // 🔺 ADDED  (base-64 string from React)
+      attachment,       // 🔺 ADDED  (base-64 string from React)
+      attachments       // several receipts: array of base-64 data URLs (first one = `attachment`)
     } = req.body;
+
+    const attachmentList = (Array.isArray(attachments) && attachments.length > 0
+      ? attachments
+      : (attachment ? [attachment] : [])
+    ).filter((value) => typeof value === "string" && value.trim() !== "");
 
     /* ───────── basic validation ───────── */
     const normalizedType = String(type || "").trim();
@@ -158,7 +169,7 @@ export const CreatePayment = async (req, res) => {
       return res.status(400).json({ message: "Invalid transaction date" });
     }
 
-    if (isExpense && !attachment) {
+    if (isExpense && attachmentList.length === 0) {
       return res.status(400).json({ message: "Receipt attachment is required for an expense" });
     }
 
@@ -190,15 +201,28 @@ export const CreatePayment = async (req, res) => {
       }
     }
 
-    /* ───────── decode the attachment (if any) ───────── */
-    let attachmentObj = undefined;                // 🔺 ADDED
-    if (attachment) {
-      try {
-        attachmentObj = parseBase64(attachment);  // { filename, contentType, data }
-      } catch (err) {
-        return res.status(400).json({ message: "Invalid attachment data" });
-      }
+    /* ───────── decode the attachments (if any) ───────── */
+    if (attachmentList.length > MAX_ATTACHMENTS) {
+      return res.status(400).json({ message: `You can attach up to ${MAX_ATTACHMENTS} files` });
     }
+    let decodedAttachments = [];
+    try {
+      decodedAttachments = attachmentList.map((value, index) => {
+        const parsed = parseBase64(value);        // { filename, contentType, data }
+        if (attachmentList.length > 1) {
+          parsed.filename = parsed.filename.replace(/^receipt-(\d+)/, `receipt-$1-${index + 1}`);
+        }
+        return parsed;
+      });
+    } catch (err) {
+      return res.status(400).json({ message: "Invalid attachment data" });
+    }
+    const totalAttachmentBytes = decodedAttachments.reduce((sum, a) => sum + (a.data?.length || 0), 0);
+    if (totalAttachmentBytes > MAX_TOTAL_ATTACHMENT_BYTES) {
+      return res.status(413).json({ message: `Attachments are too large (max ${MAX_TOTAL_ATTACHMENT_BYTES / (1024 * 1024)} MB in total)` });
+    }
+    const attachmentObj = decodedAttachments[0];  // 🔺 ADDED
+    const additionalAttachments = decodedAttachments.length > 1 ? decodedAttachments.slice(1) : undefined;
 
     /* ───────── create & save ───────── */
     const expenseValue = (value) => {
@@ -229,7 +253,8 @@ export const CreatePayment = async (req, res) => {
       isAdminLevel: isAdminLevel === true || isAdminLevel === "true",
       date,
       invoiceNo: finalInvoice,
-      attachment: attachmentObj                     // 🔺 ADDED
+      attachment: attachmentObj,                    // 🔺 ADDED
+      additionalAttachments
     });
 
     // A newly recorded payment must be visible immediately to optimized reports.
@@ -241,7 +266,11 @@ export const CreatePayment = async (req, res) => {
       await propagateCashDiff(locCode, date, cashAmount, true);
     }
 
-    res.status(201).json(newTx);
+    const created = newTx.toObject();
+    delete created.attachment;
+    delete created.additionalAttachments;
+    created.attachmentCount = decodedAttachments.length;
+    res.status(201).json(created);
 
   } catch (err) {
     console.error("CreatePayment error:", err);
@@ -254,22 +283,69 @@ export const CreatePayment = async (req, res) => {
 
 
 /* ========= download route handler (keep in same file or split) ========= */
+// GET /transaction/:id/attachment            -> the receipt (or a page showing all receipts when there are several)
+// GET /transaction/:id/attachment?index=N    -> receipt N (0-based), shown inline
+// GET /transaction/:id/attachment?index=N&download=1 -> receipt N as a download
+const escapeHtml = (value) => String(value ?? "").replace(/[&<>"']/g, (ch) => (
+  { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]
+));
+
 export const DownloadAttachment = async (req, res) => {
   try {
     const tx = await Transaction
       .findById(req.params.id)
-      .select("attachment");
+      .select("attachment +additionalAttachments invoiceNo");
 
-    if (!tx || !tx.attachment || !tx.attachment.data) {
+    const files = [
+      ...(tx?.attachment?.data ? [tx.attachment] : []),
+      ...((tx?.additionalAttachments || []).filter((a) => a?.data)),
+    ];
+    if (files.length === 0) {
       return res.status(404).json({ message: "Attachment not found" });
     }
 
-    res
+    const sendFile = (file, disposition) => res
       .set({
-        "Content-Type":        tx.attachment.contentType,
-        "Content-Disposition": `attachment; filename="${tx.attachment.filename}"`
+        "Content-Type":        file.contentType,
+        "Content-Disposition": `${disposition}; filename="${String(file.filename || "receipt").replace(/["\r\n]/g, "")}"`
       })
-      .send(tx.attachment.data);
+      .send(file.data);
+
+    if (req.query.index !== undefined) {
+      const index = Number.parseInt(req.query.index, 10);
+      if (!Number.isInteger(index) || index < 0 || index >= files.length) {
+        return res.status(404).json({ message: "Attachment not found" });
+      }
+      return sendFile(files[index], req.query.download ? "attachment" : "inline");
+    }
+
+    // A single receipt keeps the original behaviour (direct download).
+    if (files.length === 1) return sendFile(files[0], "attachment");
+
+    // Several receipts: a small page showing each one, so every existing "View" link works.
+    const base = `${req.baseUrl}${req.path}`;
+    const cards = files.map((file, i) => {
+      const src = `${base}?index=${i}`;
+      const isImage = String(file.contentType || "").startsWith("image/");
+      return `<figure>
+        ${isImage ? `<a href="${src}" target="_blank" rel="noopener"><img src="${src}" alt="Receipt ${i + 1}"></a>` : `<div class="file">${escapeHtml(file.contentType)}</div>`}
+        <figcaption>Receipt ${i + 1} of ${files.length} · <a href="${src}" target="_blank" rel="noopener">Open</a> · <a href="${src}&download=1">Download</a></figcaption>
+      </figure>`;
+    }).join("");
+    res.set("Content-Type", "text/html; charset=utf-8").send(`<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Receipts ${escapeHtml(tx.invoiceNo || "")}</title>
+<style>
+  body{margin:0;padding:24px 16px;font-family:system-ui,-apple-system,sans-serif;background:#f7f7f7;color:#212121}
+  h1{font-size:18px;margin:0 0 16px}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:16px}
+  figure{margin:0;background:#fff;border:1px solid #e9e9e9;border-radius:12px;padding:10px}
+  img{width:100%;height:auto;max-height:70vh;object-fit:contain;border-radius:8px;background:#fafafa;display:block}
+  .file{padding:40px;text-align:center;color:#6a6a6a}
+  figcaption{font-size:13px;margin-top:8px;color:#6a6a6a}
+  a{color:#F2572B}
+</style></head>
+<body><h1>Receipts${tx.invoiceNo ? ` · ${escapeHtml(tx.invoiceNo)}` : ""} (${files.length})</h1><div class="grid">${cards}</div></body></html>`);
   } catch (err) {
     res.status(500).json({ message: "Download failed", error: err.message });
   }
@@ -318,7 +394,7 @@ export const GetPayment = async (req, res) => {
               attachmentFilename: "$attachment.filename"
             }
           },
-          { $project: { attachment: 0 } },
+          { $project: { attachment: 0, additionalAttachments: 0 } },
           { $sort: { date: -1 } }
         ]).option({ allowDiskUse: true });
 

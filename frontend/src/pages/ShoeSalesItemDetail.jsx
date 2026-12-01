@@ -1579,8 +1579,8 @@ const ShoeSalesItemDetail = () => {
                             <th className="px-6 py-3 text-left text-xs font-semibold uppercase tracking-wider text-gray-700">
                               Warehouse Name
                             </th>
-                            <th colSpan={3} className="px-6 py-3 text-center text-xs font-semibold uppercase tracking-wider text-gray-700 border-l border-gray-200">
-                              {stockType === "accounting" ? "Accounting Stock" : "Physical Stock"}
+                            <th colSpan={2} className="px-6 py-3 text-center text-xs font-semibold uppercase tracking-wider text-gray-700 border-l border-gray-200">
+                              Accounting Stock
                             </th>
                           </tr>
                           <tr className="bg-gray-50 border-b border-gray-200">

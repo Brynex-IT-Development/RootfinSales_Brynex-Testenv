@@ -8,7 +8,7 @@ import AttachmentDisplay from "../components/AttachmentDisplay";
 import { mapLocNameToWarehouse as mapWarehouse } from "../utils/warehouseMapping";
 import baseUrl from "../api/api";
 import useSidebar from "../hooks/useSidebar";
-import { isWarehouseStore, getActiveStores } from "../utils/storeService";
+import { isWarehouseStore, getActiveStores, getUserStoreName, isSameStore } from "../utils/storeService";
 import { isAdminOrSuperAdmin } from "../utils/roleUtils";
 
 // All stores in the system come from the backend store list
@@ -228,9 +228,31 @@ const ShoeSalesItemGroupDetail = () => {
   // Hide inactive items and items added by a purchase bill that is still a draft
   const items = allItems.filter(item => item.isActive !== false && !item.awaitingBill);
 
+  // Store users see only their own store's stock. The group is loaded with every
+  // location's stock (for the admin Opening Stock popup), so filter it here.
+  // Admins and the warehouse keep seeing all locations.
+  const ownStoreName = getUserStoreName(user) || userWarehouse;
+  const restrictToOwnStore = !isAdmin && Boolean(user?.locCode || user?.storeName);
+  const visibleWarehouseStocks = (item) => {
+    const list = Array.isArray(item?.warehouseStocks) ? item.warehouseStocks : [];
+    return restrictToOwnStore ? list.filter((ws) => isSameStore(ws.warehouse, ownStoreName)) : list;
+  };
+  const warehouseStockQuantity = (ws) =>
+    ws.stockOnHand !== undefined && ws.stockOnHand !== null
+      ? Number(ws.stockOnHand) || 0
+      : Number(ws.openingStock) || 0;
+
   // Calculate stock totals from items - sum of all item stocks
   // Example: If 9 items each have 10 stock, total = 90
   const calculateStock = () => {
+    if (restrictToOwnStore) {
+      const ownTotal = items.reduce(
+        (sum, item) => sum + visibleWarehouseStocks(item).reduce((s, ws) => s + warehouseStockQuantity(ws), 0),
+        0
+      );
+      return { openingStock: ownTotal, stockOnHand: ownTotal, committedStock: 0, totalStock: ownTotal };
+    }
+
     // Sum up all stock values from items in the group
     const totalStock = items.reduce((sum, item) => {
       // Handle both number and string stock values
@@ -276,7 +298,7 @@ const ShoeSalesItemGroupDetail = () => {
 
   const warehouseStockTotals = Array.from(
     items.reduce((totals, item) => {
-      (Array.isArray(item.warehouseStocks) ? item.warehouseStocks : []).forEach((warehouseStock) => {
+      visibleWarehouseStocks(item).forEach((warehouseStock) => {
         const warehouse = String(warehouseStock.warehouse || "Unassigned").trim() || "Unassigned";
         const key = compactName(warehouse) || warehouse.toLowerCase();
         const stockOnHand = warehouseStock.stockOnHand !== undefined && warehouseStock.stockOnHand !== null
@@ -795,13 +817,17 @@ const ShoeSalesItemGroupDetail = () => {
                       {items.length}
                     </span>
                   </div>
-                  <button
-                    onClick={() => setShowOpeningStockModal(true)}
-                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[10px] border border-[#E5E7EB] bg-[#EEEEEE] hover:bg-[#E2E2E2] text-xs font-bold uppercase tracking-wider text-[#111827] shadow-xs transition-colors cursor-pointer"
-                  >
-                    <Building2 size={13} className="text-[#111827]" />
-                    <span>Opening Stock</span>
-                  </button>
+                  {/* The Opening Stock popup shows and edits every location's stock, so it is
+                      for admins and the warehouse only (store users see just their own store). */}
+                  {isAdmin && (
+                    <button
+                      onClick={() => setShowOpeningStockModal(true)}
+                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-[10px] border border-[#E5E7EB] bg-[#EEEEEE] hover:bg-[#E2E2E2] text-xs font-bold uppercase tracking-wider text-[#111827] shadow-xs transition-colors cursor-pointer"
+                    >
+                      <Building2 size={13} className="text-[#111827]" />
+                      <span>Opening Stock</span>
+                    </button>
+                  )}
                 </div>
                 <div className="overflow-x-auto">
                   <table className="min-w-full divide-y divide-[#E5E7EB]">
@@ -838,7 +864,7 @@ const ShoeSalesItemGroupDetail = () => {
                       {items.map((item, idx) => {
                         let itemStock = 0;
                         if (item.warehouseStocks && Array.isArray(item.warehouseStocks)) {
-                          itemStock = item.warehouseStocks.reduce((total, ws) => {
+                          itemStock = visibleWarehouseStocks(item).reduce((total, ws) => {
                             const stockOnHand = parseFloat(ws.stockOnHand) || 0;
                             return total + stockOnHand;
                           }, 0);
@@ -974,15 +1000,6 @@ const ShoeSalesItemGroupDetail = () => {
                       ))}
                     </div>
                   )}
-                  <div className="flex items-center justify-between py-2.5 px-3.5 bg-[#F9FAFB] border border-[#E5E7EB] rounded-[10px]">
-                    <div className="flex items-center gap-2.5">
-                      <div className="w-2 h-2 bg-amber-500 rounded-[10px]"></div>
-                      <span className="text-xs font-bold uppercase tracking-wider text-[#6B7280]">Committed Stock</span>
-                    </div>
-                    <span className="text-sm font-bold font-mono text-[#111827]">
-                      {Math.round(stockInfo.committedStock)}
-                    </span>
-                  </div>
                 </div>
               </div>
             </div>

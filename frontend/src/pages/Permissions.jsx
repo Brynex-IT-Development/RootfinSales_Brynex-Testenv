@@ -27,6 +27,8 @@ import {
 } from "lucide-react";
 import {
     ALL_MODULE_DEFINITIONS,
+    ALWAYS_ON_MODULES,
+    FULL_ACCESS_ROLES,
     getDefaultPermissionsForRole,
     fetchAllPermissions,
     saveRolePermissions
@@ -139,6 +141,8 @@ const Permissions = () => {
 
     // Toggle entire module on/off for a specific role
     const handleToggleModule = (roleKey, moduleKey) => {
+        if (FULL_ACCESS_ROLES.includes(roleKey)) return;
+        if (ALWAYS_ON_MODULES.includes(moduleKey)) return;
         const rolePerms = allPermissions[roleKey] || getDefaultPermissionsForRole(roleKey);
         const currentMod = rolePerms[moduleKey] || { enabled: false, subpages: [] };
         const willEnable = !currentMod.enabled;
@@ -174,6 +178,7 @@ const Permissions = () => {
 
     // Toggle single subpage on/off for a specific role
     const handleToggleSubpage = (roleKey, moduleKey, subpagePath) => {
+        if (FULL_ACCESS_ROLES.includes(roleKey)) return;
         const rolePerms = allPermissions[roleKey] || getDefaultPermissionsForRole(roleKey);
         const currentMod = rolePerms[moduleKey] || { enabled: false, subpages: [] };
         const currentSubpages = Array.isArray(currentMod.subpages) ? currentMod.subpages : [];
@@ -205,6 +210,7 @@ const Permissions = () => {
 
     // Select all subpages of a module for a role
     const handleSelectAllSubpages = (roleKey, moduleKey) => {
+        if (FULL_ACCESS_ROLES.includes(roleKey)) return;
         const modDef = MODULES.find(m => m.key === moduleKey);
         if (!modDef) return;
 
@@ -229,6 +235,7 @@ const Permissions = () => {
 
     // Deselect all subpages of a module for a role
     const handleDeselectAllSubpages = (roleKey, moduleKey) => {
+        if (FULL_ACCESS_ROLES.includes(roleKey)) return;
         const rolePerms = allPermissions[roleKey] || getDefaultPermissionsForRole(roleKey);
         const updatedRolePerms = {
             ...rolePerms,
@@ -285,16 +292,26 @@ const Permissions = () => {
         setErrorMessage("");
         setSaveSuccess(false);
 
+        // Always-on modules (Dashboard) are saved as enabled for every role
+        const withAlwaysOn = (perms) => {
+            const next = { ...perms };
+            ALWAYS_ON_MODULES.forEach((key) => {
+                const def = ALL_MODULE_DEFINITIONS.find((m) => m.key === key);
+                next[key] = { enabled: true, subpages: def?.path ? [def.path] : [] };
+            });
+            return next;
+        };
+
         try {
             const adminUser = currentUser?.username || "super_admin";
             if (activeTab === "matrix") {
                 // Save all roles
                 for (const r of SYSTEM_ROLES) {
-                    await saveRolePermissions(r.key, allPermissions[r.key], adminUser);
+                    await saveRolePermissions(r.key, withAlwaysOn(allPermissions[r.key]), adminUser);
                 }
             } else {
                 // Save selected role
-                await saveRolePermissions(activeTab, allPermissions[activeTab], adminUser);
+                await saveRolePermissions(activeTab, withAlwaysOn(allPermissions[activeTab]), adminUser);
             }
             setSaveSuccess(true);
             setTimeout(() => setSaveSuccess(false), 3500);
@@ -475,16 +492,19 @@ const Permissions = () => {
                                                     {SYSTEM_ROLES.map(role => {
                                                         const rolePerms = allPermissions[role.key] || getDefaultPermissionsForRole(role.key);
                                                         const modPerm = rolePerms[modKey] || { enabled: false, subpages: [] };
-                                                        const isChecked = Boolean(modPerm.enabled);
+                                                        const isAlwaysOn = ALWAYS_ON_MODULES.includes(modKey);
+                                                        const isFullAccessRole = FULL_ACCESS_ROLES.includes(role.key);
+                                                        const isChecked = isAlwaysOn || isFullAccessRole || Boolean(modPerm.enabled);
 
                                                         return (
                                                             <td key={role.key} className="py-3 px-3 text-center">
                                                                 <input
                                                                     type="checkbox"
                                                                     checked={isChecked}
+                                                                    disabled={isAlwaysOn || isFullAccessRole}
                                                                     onChange={() => handleToggleModule(role.key, modKey)}
-                                                                    className="w-4 h-4 text-[#F2572B] rounded border-2 border-slate-400 checked:border-[#F2572B] bg-white focus:ring-purple-500 cursor-pointer accent-[#F2572B] hover:scale-105 transition-all"
-                                                                    title={`${isChecked ? "Disable" : "Enable"} ${moduleDef.label} for ${role.label}`}
+                                                                    className="w-4 h-4 text-[#F2572B] rounded border-2 border-slate-400 checked:border-[#F2572B] bg-white focus:ring-purple-500 cursor-pointer accent-[#F2572B] hover:scale-105 transition-all disabled:cursor-not-allowed disabled:opacity-60"
+                                                                    title={isAlwaysOn ? `${moduleDef.label} is always open (home page)` : isFullAccessRole ? `${role.label} always has every page` : `${isChecked ? "Disable" : "Enable"} ${moduleDef.label} for ${role.label}`}
                                                                 />
                                                             </td>
                                                         );
@@ -504,16 +524,18 @@ const Permissions = () => {
                                                         {SYSTEM_ROLES.map(role => {
                                                             const rolePerms = allPermissions[role.key] || getDefaultPermissionsForRole(role.key);
                                                             const modPerm = rolePerms[modKey] || { enabled: false, subpages: [] };
-                                                            const isChecked = Array.isArray(modPerm.subpages) && modPerm.subpages.includes(subpage.path);
+                                                            const isFullAccessRole = FULL_ACCESS_ROLES.includes(role.key);
+                                                            const isChecked = isFullAccessRole || (Array.isArray(modPerm.subpages) && modPerm.subpages.includes(subpage.path));
 
                                                             return (
                                                                 <td key={role.key} className="py-2 px-3 text-center">
                                                                     <input
                                                                         type="checkbox"
                                                                         checked={isChecked}
+                                                                        disabled={isFullAccessRole}
                                                                         onChange={() => handleToggleSubpage(role.key, modKey, subpage.path)}
-                                                                        className="w-4 h-4 text-[#F2572B] rounded border-2 border-slate-400 checked:border-[#F2572B] bg-white focus:ring-purple-500 accent-[#F2572B] cursor-pointer hover:scale-105 transition-all"
-                                                                        title={`${subpage.label} for ${role.label}`}
+                                                                        className="w-4 h-4 text-[#F2572B] rounded border-2 border-slate-400 checked:border-[#F2572B] bg-white focus:ring-purple-500 accent-[#F2572B] cursor-pointer hover:scale-105 transition-all disabled:cursor-not-allowed disabled:opacity-60"
+                                                                        title={isFullAccessRole ? `${role.label} always has every page` : `${subpage.label} for ${role.label}`}
                                                                     />
                                                                 </td>
                                                             );
@@ -535,7 +557,9 @@ const Permissions = () => {
                                 Permissions for role: <span className="text-[#F2572B]">{activeTab.replace('_', ' ').toUpperCase()}</span>
                             </span>
                             <span className="text-[12px] text-[#6A6A6A]">
-                                Click checkbox to open/close module. Open dropdown to toggle inside sub-pages.
+                                {FULL_ACCESS_ROLES.includes(activeTab)
+                                    ? "The Super Admin always has every page, so these cannot be changed."
+                                    : "Unticked pages are removed from this role's side menu. Open a dropdown to toggle its sub-pages."}
                             </span>
                         </div>
 
@@ -554,9 +578,13 @@ const Permissions = () => {
                                     {MODULES.map((moduleDef, idx) => {
                                         const modKey = moduleDef.key;
                                         const modPerm = currentRolePerms[modKey] || { enabled: false, subpages: [] };
-                                        const isModuleEnabled = Boolean(modPerm.enabled);
-                                        const allowedSubpages = (Array.isArray(modPerm.subpages) ? modPerm.subpages : [])
-                                            .filter(p => moduleDef.subpages.some(sp => sp.path === p)); // only pages in the subscription
+                                        const isFullAccessRole = FULL_ACCESS_ROLES.includes(activeTab);
+                                        const isAlwaysOn = ALWAYS_ON_MODULES.includes(modKey) || isFullAccessRole;
+                                        const isModuleEnabled = isAlwaysOn || Boolean(modPerm.enabled);
+                                        const allowedSubpages = isFullAccessRole
+                                            ? moduleDef.subpages.map(sp => sp.path)
+                                            : (Array.isArray(modPerm.subpages) ? modPerm.subpages : [])
+                                                .filter(p => moduleDef.subpages.some(sp => sp.path === p)); // only pages in the subscription
                                         const isExpanded = Boolean(expandedModules[modKey]);
                                         const hasSubpages = !moduleDef.isStandalone && moduleDef.subpages && moduleDef.subpages.length > 0;
                                         const IconComp = MODULE_ICONS[modKey] || Layers;
@@ -586,13 +614,14 @@ const Permissions = () => {
                                                         <input
                                                             type="checkbox"
                                                             checked={isModuleEnabled}
+                                                            disabled={isAlwaysOn}
                                                             onChange={() => handleToggleModule(activeTab, modKey)}
                                                             className="w-4 h-4 text-[#F2572B] rounded border-2 border-slate-400 checked:border-[#F2572B] bg-white focus:ring-purple-500 cursor-pointer accent-[#F2572B] hover:scale-105 transition-all"
                                                         />
                                                         <span className={`text-xs font-semibold px-2 py-0.5 rounded-md ${
                                                             isModuleEnabled ? "bg-emerald-50 text-emerald-700 border border-emerald-200" : "bg-gray-100 text-gray-500"
                                                         }`}>
-                                                            {isModuleEnabled ? "Open" : "Blocked"}
+                                                            {isAlwaysOn ? "Always open" : isModuleEnabled ? "Open" : "Blocked"}
                                                         </span>
                                                     </label>
                                                 </td>
@@ -638,6 +667,7 @@ const Permissions = () => {
                                                                                 <input
                                                                                     type="checkbox"
                                                                                     checked={isChecked}
+                                                                                    disabled={isFullAccessRole}
                                                                                     onChange={() => handleToggleSubpage(activeTab, modKey, sub.path)}
                                                                                     className="w-4 h-4 text-[#F2572B] rounded border-2 border-slate-400 checked:border-[#F2572B] bg-white focus:ring-purple-500 accent-[#F2572B] cursor-pointer hover:scale-105 transition-all"
                                                                                 />

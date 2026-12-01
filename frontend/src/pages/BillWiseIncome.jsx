@@ -1232,7 +1232,7 @@ const DayBookInc = ({ admin = false }) => {
                     <button
                         type="button"
                         onClick={() => freezeReason === "missing_yesterday"
-                            ? window.location.assign(`/?closeDate=${yesterday}`)
+                            ? window.location.assign(`/daybook?closeDate=${yesterday}`)
                             : window.location.reload()}
                         className="mt-6 rounded-lg bg-purple-600 px-5 py-2.5 font-semibold text-white"
                     >

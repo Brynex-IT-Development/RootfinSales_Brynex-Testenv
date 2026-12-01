@@ -220,7 +220,9 @@ const Nav = () => {
     }, [getInitialSection]);
 
     const isReportsOpen = openSection === "reports";
-    const allowAllSubpages = isAdmin || isSuper;
+    // Only the Super Admin sees every sub-page; every other role (Admin and Warehouse
+    // Admin included) sees just the pages ticked for it on the Permissions page.
+    const allowAllSubpages = isSuper;
     const checkSubpage = (path) => !isHiddenBySubscription(path) && (allowAllSubpages || hasSubpage(path));
 
     const isInventoryOpen = openSection === "inventory";
@@ -447,7 +449,8 @@ const Nav = () => {
                     {/* ── CLUSTER MANAGER: Dashboard + Financial Summary + Reports ── */}
                     {isClusterManager ? (
                         <>
-                            {hasModule("dashboard") && renderSingleItem("/", "Dashboard", LayoutDashboard)}
+                            {/* Dashboard is the home page every role lands on, so it is always listed */}
+                            {renderSingleItem("/", "Dashboard", LayoutDashboard)}
 
                             {hasModule("financial_summary") && renderSingleItem("/datewisedaybook", "Financial Summary", LineChart)}
 
@@ -462,8 +465,8 @@ const Nav = () => {
                         </>
                     ) : (
                         <>
-                            {/* Dashboard - Home */}
-                            {hasModule("dashboard") && renderSingleItem("/", "Dashboard", LayoutDashboard)}
+                            {/* Dashboard - Home (always listed: every role lands here after login) */}
+                            {renderSingleItem("/", "Dashboard", LayoutDashboard)}
 
                             {/* Day Book - Standalone */}
                             {hasModule("daybook") && renderSingleItem("/daybook", "Day Book", BookOpen)}

@@ -15,6 +15,9 @@ const STORAGE_KEYS = {
   brands: "shoeSalesBrands",
 };
 
+const MODAL_PRIMARY_BUTTON_CLASS =
+  "rounded-xl bg-[#F2572B] px-5 py-2 text-xs font-semibold text-white transition hover:bg-[#D9431A] disabled:!bg-[#E9E9E9] disabled:!text-[#6A6A6A] disabled:!opacity-100 disabled:cursor-not-allowed";
+
 const loadStoredList = (key) => {
   if (typeof window === "undefined") return [];
   try {
@@ -2375,7 +2378,7 @@ const ManufacturerModal = ({ onClose, onAdd, newManufacturer, setNewManufacturer
             <button
               type="submit"
               disabled={!newManufacturer.trim()}
-              className="rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 px-5 py-2 text-xs font-bold text-white transition hover:from-purple-700 hover:to-indigo-700 shadow-sm shadow-purple-500/20 disabled:opacity-50 disabled:cursor-not-allowed"
+              className={MODAL_PRIMARY_BUTTON_CLASS}
             >
               Add Manufacturer
             </button>
@@ -2535,7 +2538,7 @@ const BrandModal = ({ onClose, onAdd, newBrand, setNewBrand }) => {
             <button
               type="submit"
               disabled={!newBrand.trim()}
-              className="rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 px-5 py-2 text-xs font-bold text-white transition hover:from-purple-700 hover:to-indigo-700 shadow-sm shadow-purple-500/20 disabled:opacity-50 disabled:cursor-not-allowed"
+              className={MODAL_PRIMARY_BUTTON_CLASS}
             >
               Add Brand
             </button>

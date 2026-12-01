@@ -147,6 +147,20 @@ const transactionSchema = new mongoose.Schema(
       filename:    { type: String },
       contentType: { type: String },
       data:        { type: Buffer }   // binary data (base-64 decoded)
+    },
+
+    /* Further receipts when more than one is attached (the first stays in `attachment`
+       so existing readers keep working). Excluded from queries unless asked for with
+       .select("+additionalAttachments"); aggregations must project it out. */
+    additionalAttachments: {
+      type: [{
+        _id:         false,
+        filename:    { type: String },
+        contentType: { type: String },
+        data:        { type: Buffer }
+      }],
+      select: false,
+      default: undefined
     }
   },
   { timestamps: true }

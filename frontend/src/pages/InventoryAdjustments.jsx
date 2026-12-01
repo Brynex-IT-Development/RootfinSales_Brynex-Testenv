@@ -9,6 +9,8 @@ import Select from "react-select";
 
 import { appSelectStyles } from "../components/AppSelect.jsx";
 import RootfinConfirmModal from "../components/RootfinModal";
+import AdjustmentStatusControl from "../components/AdjustmentStatusControl";
+import { isAdminOrSuperAdmin } from "../utils/roleUtils";
 import { getUserStoreName } from "../utils/storeService";
 const InventoryAdjustments = () => {
   const isSidebarOpen = useSidebar();
@@ -19,7 +21,8 @@ const InventoryAdjustments = () => {
   const userStr = localStorage.getItem("rootfinuser");
   const user = userStr ? JSON.parse(userStr) : null;
   const userId = user?.email || user?._id || user?.id || "";
-  const isAdmin = user?.power === "admin";
+  // Role-based admins (super_admin/admin) have no `power` field, so check the role too
+  const isAdmin = isAdminOrSuperAdmin(user) || (user?.power || "").toLowerCase() === "admin";
   
   // Fallback locations mapping
   const fallbackLocations = [];
@@ -644,14 +647,15 @@ const InventoryAdjustments = () => {
                               {adjustment.adjustmentType === "quantity" ? "QUANTITY" : "VALUE"}
                             </span>
                           </td>
-                          <td className="px-3.5 py-3 border-r border-[#F0F0F0]">
-                            <span className={`inline-flex items-center px-2.5 py-0.5 text-[11px] font-semibold rounded-[6px] ${
-                              adjustment.status === "adjusted"
-                                ? "bg-[#DCFCE7] text-[#16A34A]"
-                                : "bg-[#F4F4F5] text-[#525252]"
-                            }`}>
-                              {adjustment.status === "adjusted" ? "ADJUSTED" : "DRAFT"}
-                            </span>
+                          <td className="px-3.5 py-3 border-r border-[#F0F0F0]" onClick={(e) => e.stopPropagation()}>
+                            <AdjustmentStatusControl
+                              size="sm"
+                              adjustmentId={adjustmentId}
+                              status={adjustment.status}
+                              onChanged={(updated) => setAdjustments((prev) => prev.map((a) =>
+                                (a.id || a._id) === adjustmentId ? { ...a, ...updated } : a
+                              ))}
+                            />
                           </td>
                           <td className="px-3.5 py-3 text-[#525252] border-r border-[#F0F0F0]">
                             {adjustment.warehouse || "-"}

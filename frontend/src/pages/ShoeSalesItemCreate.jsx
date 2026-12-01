@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useEnterToSave } from "../hooks/useEnterToSave";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { ArrowLeft, ChevronDown, Search, Check, Settings, X, Package, DollarSign, ShoppingCart, Warehouse, Image, Info, AlertCircle } from "lucide-react";
+import { ArrowLeft, ChevronDown, Search, Check, Settings, X, Plus, Package, DollarSign, ShoppingCart, Warehouse, Image, Info, AlertCircle } from "lucide-react";
 import Header from "../components/Header";
 import ImageUpload from "../components/ImageUpload";
 import baseUrl from "../api/api";
@@ -17,7 +17,19 @@ const API_URL = baseUrl?.baseUrl?.replace(/\/$/, "") || "http://localhost:7000";
 const STORAGE_KEYS = {
   manufacturers: "shoeSalesManufacturers",
   brands: "shoeSalesBrands",
+  categories: "shoeSalesItemCategories",
 };
+
+// Built-in item categories (sales invoices and inventory reports rely on these values).
+// Custom categories are loaded from /api/shoe-sales/item-categories.
+const DEFAULT_CATEGORIES = [
+  { value: "other", label: "Other" },
+  { value: "shirt", label: "Shirt" },
+  { value: "shoe", label: "Shoe" },
+];
+
+const MODAL_PRIMARY_BUTTON_CLASS =
+  "rounded-xl bg-[#F2572B] px-5 py-2 text-xs font-semibold text-white transition hover:bg-[#D9431A] disabled:!bg-[#E9E9E9] disabled:!text-[#6A6A6A] disabled:!opacity-100 disabled:cursor-not-allowed";
 
 const loadStoredList = (key) => {
   if (typeof window === "undefined") return [];
@@ -107,6 +119,7 @@ const initialFormData = {
   hsnCode: "",
   manufacturer: "",
   brand: "",
+  category: "other",
   returnable: true,
   sellable: true,
   purchasable: true,
@@ -176,7 +189,9 @@ const ShoeSalesItemCreate = () => {
   const [selectedBrand, setSelectedBrand] = useState("");
   const [showBrandModal, setShowBrandModal] = useState(false);
   const [newBrand, setNewBrand] = useState("");
-  const [category, setCategory] = useState("other");
+  const [categories, setCategories] = useState(DEFAULT_CATEGORIES);
+  const [showCategoryModal, setShowCategoryModal] = useState(false);
+  const [newCategory, setNewCategory] = useState("");
   const [attributeValues, setAttributeValues] = useState([]);
   const [priceIncludesGST, setPriceIncludesGST] = useState(true);
 
@@ -236,6 +251,29 @@ const ShoeSalesItemCreate = () => {
     fetchBrands();
   }, []);
 
+  // Fetch item categories from backend
+  useEffect(() => {
+    const fetchCategories = async () => {
+      try {
+        const response = await fetch(`${API_ROOT}/api/shoe-sales/item-categories?isActive=true`);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const data = await response.json();
+        const list = Array.isArray(data)
+          ? data.filter((c) => c && c.value).map((c) => ({ value: c.value, label: c.label || c.value }))
+          : [];
+        if (list.length > 0) {
+          setCategories(list);
+          localStorage.setItem(STORAGE_KEYS.categories, JSON.stringify(list));
+        }
+      } catch (error) {
+        console.error("Error fetching item categories:", error);
+        const stored = loadStoredList(STORAGE_KEYS.categories).filter((c) => c && c.value);
+        if (stored.length > 0) setCategories(stored);
+      }
+    };
+    fetchCategories();
+  }, []);
+
   // Fetch standalone item data if editing a standalone item
   useEffect(() => {
     if (isStandaloneItem && itemId) {
@@ -261,6 +299,7 @@ const ShoeSalesItemCreate = () => {
             hsnCode: data.hsnCode || "",
             manufacturer: data.manufacturer || "",
             brand: data.brand || "",
+            category: data.category || "other",
             returnable: data.returnable !== undefined ? data.returnable : true,
             sellable: data.sellable !== undefined ? data.sellable : true,
             purchasable: data.purchasable !== undefined ? data.purchasable : true,
@@ -336,6 +375,7 @@ const ShoeSalesItemCreate = () => {
             unit: data.unit || "",
             manufacturer: data.manufacturer || "",
             brand: data.brand || "",
+            category: data.category || "other",
             taxPreference: data.taxPreference || "taxable",
             taxRateIntra: data.intraStateTaxRate || data.taxRateIntra || "",
             taxRateInter: data.interStateTaxRate || data.taxRateInter || "",
@@ -595,7 +635,6 @@ const handleCheckboxChange = (field) => (event) => {
   };
 
   const handleCategorySelect = (value) => {
-    setCategory(value);
     setFormData((prev) => ({ ...prev, category: value }));
   };
 
@@ -1143,7 +1182,7 @@ const handleCheckboxChange = (field) => (event) => {
                 />
               </div>
 
-              {/* Row 3: Brand, Tax Preference, Returnable Item */}
+              {/* Row 3: Brand, Category, Tax Preference */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-5 items-start">
                 <BrandSelect
                   label="Brand"
@@ -1153,6 +1192,16 @@ const handleCheckboxChange = (field) => (event) => {
                   options={brands}
                   onManageClick={() => setShowBrandModal(true)}
                   disabled={status.loading}
+                />
+                {/* Items inside a group use the group's category, so it is read-only there */}
+                <CategorySelect
+                  label="Category"
+                  placeholder="Select category"
+                  value={formData.category}
+                  onChange={handleCategorySelect}
+                  options={categories}
+                  onAddClick={() => setShowCategoryModal(true)}
+                  disabled={status.loading || !!groupId}
                 />
                 <div className="space-y-3">
                   <SearchableSelect
@@ -1176,15 +1225,17 @@ const handleCheckboxChange = (field) => (event) => {
                     />
                   )}
                 </div>
-                <div className="pt-6">
-                  <FloatingCheckbox
-                    label="Returnable Item"
-                    name="returnable"
-                    checked={formData.returnable}
-                    onChange={handleCheckboxChange("returnable")}
-                    disabled={status.loading}
-                  />
-                </div>
+              </div>
+
+              {/* Row 4: Returnable Item */}
+              <div>
+                <FloatingCheckbox
+                  label="Returnable Item"
+                  name="returnable"
+                  checked={formData.returnable}
+                  onChange={handleCheckboxChange("returnable")}
+                  disabled={status.loading}
+                />
               </div>
 
               {/* Variant Attributes (when adding to a group) */}
@@ -1536,6 +1587,49 @@ const handleCheckboxChange = (field) => (event) => {
           }}
           newBrand={newBrand}
           setNewBrand={setNewBrand}
+        />
+      )}
+
+      {showCategoryModal && (
+        <CategoryModal
+          onClose={() => {
+            setShowCategoryModal(false);
+            setNewCategory("");
+          }}
+          onAdd={async (name) => {
+            if (!name.trim()) return;
+            try {
+              const currentUser = JSON.parse(localStorage.getItem("rootfinuser")) || {};
+              const createdBy = currentUser.username || currentUser.locName || "System";
+
+              const response = await fetch(`${API_ROOT}/api/shoe-sales/item-categories`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ name: name.trim(), createdBy }),
+              });
+
+              const data = await response.json().catch(() => null);
+              if (!response.ok || !data?.value) {
+                alert(data?.message || "Failed to create category. Please try again.");
+                return;
+              }
+
+              const created = { value: data.value, label: data.label || data.value };
+              setCategories((prev) =>
+                prev.some((c) => c.value === created.value)
+                  ? prev
+                  : [...prev, created].sort((a, b) => a.label.localeCompare(b.label))
+              );
+              handleCategorySelect(created.value);
+              setShowCategoryModal(false);
+              setNewCategory("");
+            } catch (error) {
+              console.error("Error creating category:", error);
+              alert("Failed to create category. Please try again.");
+            }
+          }}
+          newCategory={newCategory}
+          setNewCategory={setNewCategory}
         />
       )}
     </div>
@@ -2241,7 +2335,7 @@ const ManufacturerModal = ({ onClose, onAdd, newManufacturer, setNewManufacturer
             <button
               type="submit"
               disabled={!newManufacturer.trim()}
-              className="rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 px-5 py-2 text-xs font-bold text-white transition hover:from-purple-700 hover:to-indigo-700 shadow-sm shadow-purple-500/20 disabled:opacity-50 disabled:cursor-not-allowed"
+              className={MODAL_PRIMARY_BUTTON_CLASS}
             >
               Add Manufacturer
             </button>
@@ -2297,9 +2391,175 @@ const BrandModal = ({ onClose, onAdd, newBrand, setNewBrand }) => {
             <button
               type="submit"
               disabled={!newBrand.trim()}
-              className="rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 px-5 py-2 text-xs font-bold text-white transition hover:from-purple-700 hover:to-indigo-700 shadow-sm shadow-purple-500/20 disabled:opacity-50 disabled:cursor-not-allowed"
+              className={MODAL_PRIMARY_BUTTON_CLASS}
             >
               Add Brand
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+};
+const CategorySelect = ({ label, placeholder, value, onChange, options = [], onAddClick, disabled = false }) => {
+  const [open, setOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const containerRef = useRef(null);
+
+  useEffect(() => {
+    const handleClickOutside = (event) => {
+      if (containerRef.current && !containerRef.current.contains(event.target)) {
+        setOpen(false);
+        setSearch("");
+      }
+    };
+
+    document.addEventListener("mousedown", handleClickOutside);
+    return () => document.removeEventListener("mousedown", handleClickOutside);
+  }, []);
+
+  const filteredOptions = useMemo(() => {
+    const term = search.trim().toLowerCase();
+    if (!term) return options;
+    return options.filter((option) => option.label.toLowerCase().includes(term));
+  }, [options, search]);
+
+  const selected = options.find((option) => option.value === value);
+  const displayValue = selected
+    ? selected.label
+    : value
+      ? value.charAt(0).toUpperCase() + value.slice(1)
+      : "";
+
+  return (
+    <div className="relative flex w-full flex-col gap-1.5 text-sm" ref={containerRef}>
+      <span className="text-xs font-semibold text-gray-700">{label}</span>
+      <div
+        className={`flex h-10 items-center justify-between rounded-xl border px-3.5 text-sm transition ${
+          open ? "border-purple-500 ring-2 ring-purple-100" : "border-gray-200 hover:border-gray-300"
+        } ${disabled ? "bg-gray-50 text-gray-400 cursor-not-allowed" : "bg-white text-gray-900 cursor-pointer"}`}
+        onClick={() => {
+          if (!disabled) setOpen((prev) => !prev);
+        }}
+      >
+        <span className={displayValue ? (disabled ? "text-gray-500 font-medium" : "text-gray-900 font-medium") : "text-gray-400"}>
+          {displayValue || placeholder}
+        </span>
+        <ChevronDown
+          size={16}
+          className={`ml-3 text-gray-400 transition-transform duration-200 ${open ? "rotate-180 text-purple-600" : "rotate-0"}`}
+        />
+      </div>
+      {open && (
+        <div className="absolute top-full z-50 mt-1.5 w-full rounded-xl border border-gray-200 bg-white shadow-xl overflow-hidden animate-in fade-in-50 zoom-in-95 duration-100">
+          <div className="flex items-center gap-2 border-b border-gray-100 px-3.5 py-2.5 bg-gray-50/50">
+            <Search size={14} className="text-gray-400" />
+            <input
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Search category..."
+              className="h-7 w-full border-none bg-transparent text-xs text-gray-900 outline-none placeholder:text-gray-400"
+              onClick={(e) => e.stopPropagation()}
+              autoFocus
+            />
+          </div>
+          <div className="max-h-56 overflow-y-auto py-1">
+            {filteredOptions.length === 0 ? (
+              <p className="px-4 py-6 text-center text-xs text-gray-400">No matching results</p>
+            ) : (
+              filteredOptions.map((option) => (
+                <button
+                  key={option.value}
+                  type="button"
+                  onClick={() => {
+                    onChange(option.value);
+                    setOpen(false);
+                    setSearch("");
+                  }}
+                  className={`flex w-full items-center px-3.5 py-2 text-left text-xs transition ${
+                    value === option.value
+                      ? "bg-purple-50 font-bold text-purple-700"
+                      : "text-gray-700 hover:bg-gray-50"
+                  }`}
+                >
+                  {option.label}
+                </button>
+              ))
+            )}
+          </div>
+          {onAddClick && (
+            <div className="border-t border-gray-100 px-3.5 py-2 bg-gray-50/50">
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onAddClick();
+                  setOpen(false);
+                  setSearch("");
+                }}
+                className="flex w-full items-center gap-2 text-xs font-semibold text-purple-600 hover:text-purple-700 transition"
+              >
+                <Plus size={13} />
+                Add New Category
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
+const CategoryModal = ({ onClose, onAdd, newCategory, setNewCategory }) => {
+  const handleSubmit = (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (newCategory.trim()) {
+      onAdd(newCategory.trim());
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs px-4">
+      <div className="relative w-full max-w-md rounded-2xl border border-gray-100 bg-white shadow-2xl overflow-hidden animate-in fade-in-50 zoom-in-95 duration-150">
+        <div className="flex items-center justify-between border-b border-gray-100 px-6 py-4 bg-gradient-to-r from-gray-50/80 to-white">
+          <h2 className="text-sm font-bold uppercase tracking-wider text-gray-900">Add Category</h2>
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 text-gray-400 hover:bg-gray-100 hover:text-gray-700 rounded-lg transition"
+          >
+            <X size={18} />
+          </button>
+        </div>
+        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+          <div className="space-y-1.5">
+            <label className="block text-xs font-semibold text-gray-700">
+              Category Name <span className="text-red-500">*</span>
+            </label>
+            <input
+              type="text"
+              value={newCategory}
+              onChange={(e) => setNewCategory(e.target.value)}
+              placeholder="Enter category name"
+              className="w-full h-10 rounded-xl border border-gray-200 bg-white px-3.5 text-sm text-gray-900 placeholder:text-gray-400 focus:border-purple-500 focus:ring-2 focus:ring-purple-100 transition outline-none"
+              autoFocus
+            />
+          </div>
+          <div className="flex items-center justify-end gap-2.5 pt-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-xl border border-gray-200 bg-white px-4 py-2 text-xs font-semibold text-gray-700 transition hover:bg-gray-50"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={!newCategory.trim()}
+              className={MODAL_PRIMARY_BUTTON_CLASS}
+            >
+              Add Category
             </button>
           </div>
         </form>

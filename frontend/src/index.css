@@ -1036,7 +1036,9 @@ button.action-delete-btn:hover {
 
 @media print {
 
-  /* Hide everything except printable content */
+  /* Hide everything except printable content.
+     `[class*="sidebar"]` must skip <html>/<body>: Nav.jsx always puts `sidebar-open` on <body>,
+     and matching it hid the whole page, so every printed PDF came out blank. */
   body>*:not(#root),
   nav,
   aside,
@@ -1045,7 +1047,7 @@ button.action-delete-btn:hover {
   .ml-64,
   .w-80,
   .sidebar,
-  [class*="sidebar"],
+  [class*="sidebar"]:not(html):not(body),
   button,
   .no-print {
     display: none !important;

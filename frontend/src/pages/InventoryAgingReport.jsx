@@ -153,7 +153,6 @@ const InventoryAgingReport = () => {
   const [hasFetched, setHasFetched] = useState(false);
   const [currentPage, setCurrentPage] = useState(1);
   const [hideZeroStock, setHideZeroStock] = useState(false);
-  const [groupByBracketView, setGroupByBracketView] = useState(false);
   const [itemsPerPage, setItemsPerPage] = useState("50");
   const [filtersExpanded, setFiltersExpanded] = useState(false);
   const [draftStore, setDraftStore] = useState("All Stores");
@@ -446,48 +445,18 @@ const InventoryAgingReport = () => {
     return list;
   }, [reportData, selectedGroup, selectedBracket, selectedSalesStatus, hideZeroStock, searchQuery, sortBy]);
 
-  // Grouped items by bracket for "Group by Age Bracket" view
-  const groupedByBracketData = useMemo(() => {
-    if (!groupByBracketView) return null;
-    const bracketOrder = [
-      { key: "0_30", label: "0 - 30 Days (Fresh Stock)", color: "emerald", border: "border-emerald-200", bg: "bg-emerald-50/60" },
-      { key: "31_60", label: "31 - 60 Days (Normal)", color: "blue", border: "border-blue-200", bg: "bg-blue-50/60" },
-      { key: "61_90", label: "61 - 90 Days (Slow Moving)", color: "amber", border: "border-amber-200", bg: "bg-amber-50/60" },
-      { key: "91_120", label: "91 - 120 Days (Attention Needed)", color: "orange", border: "border-orange-200", bg: "bg-orange-50/60" },
-      { key: "120_plus", label: "120+ Days (Stagnant Stock)", color: "red", border: "border-red-200", bg: "bg-red-50/60" },
-    ];
-
-    return bracketOrder.map((grp) => {
-      const itemsInBracket = processedItems.filter((it) => it.ageBracket === grp.key);
-      const totalStock = itemsInBracket.reduce((sum, it) => sum + (it.stockOnHand || 0), 0);
-      const totalVal = itemsInBracket.reduce((sum, it) => sum + (it.stockValue || 0), 0);
-      const totalSold = itemsInBracket.reduce((sum, it) => sum + (it.soldQuantity || 0), 0);
-      return {
-        ...grp,
-        items: itemsInBracket,
-        totalStock,
-        totalVal,
-        totalSold,
-      };
-    }).filter((grp) => {
-      if (selectedBracket === "all") return true;
-      if (selectedBracket === "90_plus") return grp.key === "91_120" || grp.key === "120_plus";
-      return grp.key === selectedBracket;
-    });
-  }, [processedItems, groupByBracketView, selectedBracket]);
-
   // Pagination
   const paginatedItems = useMemo(() => {
-    if (groupByBracketView || itemsPerPage === "all") return processedItems;
+    if (itemsPerPage === "all") return processedItems;
     const perPage = parseInt(itemsPerPage, 10);
     const start = (currentPage - 1) * perPage;
     return processedItems.slice(start, start + perPage);
-  }, [processedItems, currentPage, itemsPerPage, groupByBracketView]);
+  }, [processedItems, currentPage, itemsPerPage]);
 
   const totalPages = useMemo(() => {
-    if (groupByBracketView || itemsPerPage === "all") return 1;
+    if (itemsPerPage === "all") return 1;
     return Math.ceil(processedItems.length / parseInt(itemsPerPage, 10)) || 1;
-  }, [processedItems, itemsPerPage, groupByBracketView]);
+  }, [processedItems, itemsPerPage]);
 
   // CSV Data preparation including Group, Sales Status, and Sold info
   const csvData = useMemo(() => {
@@ -1019,7 +988,7 @@ const InventoryAgingReport = () => {
 
           {/* Main Table Card (Toolbar + Dark Header Table) */}
           <div className="bg-white rounded-[16px] border border-[#EAEAEA] shadow-[0_1px_3px_rgba(0,0,0,0.03)] overflow-hidden">
-            {/* Search, Group By, In-Stock, Sort & Show Toolbar */}
+            {/* Search, In-Stock, Sort & Show Toolbar */}
             <div className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-[#F1F1F1]">
               <div className="relative flex-1 max-w-[320px]">
                 <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#9A9A9A]" />
@@ -1036,21 +1005,6 @@ const InventoryAgingReport = () => {
               </div>
 
               <div className="flex items-center gap-2.5 flex-wrap">
-                {/* Group By : Bracket */}
-                <button
-                  type="button"
-                  data-no-confirm="true"
-                  onClick={() => setGroupByBracketView(!groupByBracketView)}
-                  className={`inline-flex h-[38px] items-center gap-2 rounded-[10px] border px-3.5 text-[12.5px] font-medium transition-colors cursor-pointer ${
-                    groupByBracketView
-                      ? "bg-[#FEF3EE] text-[#F2572B] border-[#F2572B]"
-                      : "bg-white text-[#1B1B1B] border-[#E5E5E5] hover:bg-[#F7F7F8]"
-                  }`}
-                >
-                  <Layers size={14} className={groupByBracketView ? "text-[#F2572B]" : "text-[#6A6A6A]"} />
-                  <span>Group By : Bracket</span>
-                </button>
-
                 {/* In Stock Only */}
                 <label className="inline-flex h-[38px] items-center gap-2 rounded-[10px] border border-[#E5E5E5] bg-white px-3.5 text-[12.5px] font-medium text-[#1B1B1B] cursor-pointer select-none hover:bg-[#F7F7F8] transition-colors">
                   <input
@@ -1082,24 +1036,22 @@ const InventoryAgingReport = () => {
                 </div>
 
                 {/* Show */}
-                {!groupByBracketView && (
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[12px] font-medium text-[#8A8A8A]">Show:</span>
-                    <AppSelect
-                      value={itemsPerPage}
-                      onChange={(e) => {
-                        setItemsPerPage(e.target.value);
-                        setCurrentPage(1);
-                      }}
-                      className="h-[38px] px-2.5 rounded-[10px] border border-[#E5E5E5] text-[12.5px] font-medium text-[#1B1B1B] bg-white focus:outline-none focus:border-[#F2572B] cursor-pointer"
-                    >
-                      <option value="25">25</option>
-                      <option value="50">50</option>
-                      <option value="100">100</option>
-                      <option value="all">All</option>
-                    </AppSelect>
-                  </div>
-                )}
+                <div className="flex items-center gap-1.5">
+                  <span className="text-[12px] font-medium text-[#8A8A8A]">Show:</span>
+                  <AppSelect
+                    value={itemsPerPage}
+                    onChange={(e) => {
+                      setItemsPerPage(e.target.value);
+                      setCurrentPage(1);
+                    }}
+                    className="h-[38px] px-2.5 rounded-[10px] border border-[#E5E5E5] text-[12.5px] font-medium text-[#1B1B1B] bg-white focus:outline-none focus:border-[#F2572B] cursor-pointer"
+                  >
+                    <option value="25">25</option>
+                    <option value="50">50</option>
+                    <option value="100">100</option>
+                    <option value="all">All</option>
+                  </AppSelect>
+                </div>
               </div>
             </div>
 
@@ -1117,120 +1069,6 @@ const InventoryAgingReport = () => {
                   <p className="text-[12.5px] text-[#8A8A8A] mt-1">
                     Try adjusting the warehouse, group, sales status, or age bracket filters.
                   </p>
-                </div>
-              ) : groupByBracketView ? (
-                /* Grouped by Age Bracket View */
-                <div className="space-y-5">
-                  {groupedByBracketData.map((section) => (
-                    <div key={section.key} className="rounded-[12px] border border-[#EAEAEA] overflow-hidden">
-                      <div className="px-4 py-3 bg-[#FEF3EE] border-b border-[#FDE3D9] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                        <div className="flex items-center gap-2.5">
-                          <span className="text-[13px] font-bold text-[#1B1B1B]">{section.label}</span>
-                          <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-white font-semibold text-[#F2572B] border border-[#FCCAB9]">
-                            {section.items.length} items
-                          </span>
-                        </div>
-                        <div className="flex items-center gap-4 text-[12px] font-medium text-[#525252]">
-                          <span>Stock: <strong className="text-[#1B1B1B]">{section.totalStock.toLocaleString()} pcs</strong></span>
-                          <span>Valuation: <strong className="text-[#16A34A]">{formatCurrency(section.totalVal)}</strong></span>
-                          <span>Sales: <strong className="text-[#F2572B]">{section.totalSold.toLocaleString()} pcs</strong></span>
-                        </div>
-                      </div>
-
-                      {section.items.length === 0 ? (
-                        <p className="text-[12px] text-[#8A8A8A] italic py-5 text-center">
-                          No items currently in this bracket
-                        </p>
-                      ) : (
-                        <div className="overflow-x-auto">
-                          <table className="min-w-full text-left border-collapse">
-                            <thead>
-                              <tr className="bg-[#1B1B1B] text-white text-[11px] font-semibold uppercase tracking-[0.04em]">
-                                <th className="py-3.5 px-4">#</th>
-                                <th className="py-3.5 px-4">Item Details</th>
-                                <th className="py-3.5 px-4">Group</th>
-                                <th className="py-3.5 px-4">Warehouse</th>
-                                <th className="py-3.5 px-4">Inward Date &amp; Source</th>
-                                <th className="py-3.5 px-4 text-center">Stock Age</th>
-                                <th className="py-3.5 px-4 text-center">Sale Status</th>
-                                <th className="py-3.5 px-4 text-right">Current Stock</th>
-                                {isAdmin && <th className="py-3.5 px-4 text-right">Unit Cost</th>}
-                                <th className="py-3.5 px-4 text-right">Stock Valuation</th>
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-[#F1F1F1] text-[12.5px] text-[#1B1B1B]">
-                              {section.items.map((item, idx) => (
-                                <tr
-                                  key={`${item.itemId}_${item.warehouse}_${idx}`}
-                                  className="even:bg-[#FEF3EE]/60 hover:bg-[#FEF3EE]/70 transition-colors"
-                                >
-                                  <td className="py-3.5 px-4 text-[#525252] font-medium">{idx + 1}</td>
-                                  <td className="py-3.5 px-4">
-                                    <div className="flex items-center gap-3">
-                                      <div className="w-8 h-8 rounded-[6px] bg-[#EFEFEF] shrink-0 overflow-hidden flex items-center justify-center">
-                                        {item.image ? (
-                                          <img src={item.image} alt={item.itemName} className="w-full h-full object-cover" />
-                                        ) : null}
-                                      </div>
-                                      <div className="min-w-0">
-                                        <div className="font-medium text-[#1B1B1B] leading-snug">{item.itemName}</div>
-                                        <div className="text-[11px] text-[#8A8A8A] mt-0.5">
-                                          {item.sku ? `SKU: ${item.sku}` : ""}
-                                          {item.size && item.size !== "-" ? ` • Size: ${item.size}` : ""}
-                                        </div>
-                                      </div>
-                                    </div>
-                                  </td>
-                                  <td className="py-3.5 px-4 text-[#1B1B1B] font-medium">
-                                    {item.groupName || <span className="text-[#8A8A8A]">Standalone</span>}
-                                  </td>
-                                  <td className="py-3.5 px-4 text-[#1B1B1B]">{item.warehouse}</td>
-                                  <td className="py-3.5 px-4">
-                                    <div className="font-medium text-[#1B1B1B]">{item.inwardDate || "-"}</div>
-                                    <div className="text-[11px] text-[#8A8A8A]">{item.inwardSource || "Initial Stock"}</div>
-                                  </td>
-                                  <td className="py-3.5 px-4 text-center">
-                                    <span className="inline-flex items-center px-3 py-1 rounded-[6px] text-[12px] font-semibold bg-[#FEF3EE] text-[#F2572B]">
-                                      {item.ageInDays} Days
-                                    </span>
-                                  </td>
-                                  <td className="py-3.5 px-4 text-center">
-                                    {(item.soldQuantity || 0) > 0 ? (
-                                      <div className="inline-flex flex-col items-center leading-tight">
-                                        <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#1B1B1B]">
-                                          <span className="w-1.5 h-1.5 rounded-full bg-[#16A34A]" />
-                                          Sold
-                                        </span>
-                                        <span className="text-[11px] font-semibold text-[#16A34A] mt-0.5">
-                                          {item.soldQuantity.toLocaleString()} Pcs
-                                        </span>
-                                      </div>
-                                    ) : (
-                                      <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#D97706]">
-                                        <span className="w-1.5 h-1.5 rounded-full bg-[#F59E0B]" />
-                                        Unsold
-                                      </span>
-                                    )}
-                                  </td>
-                                  <td className="py-3.5 px-4 text-right font-medium text-[#1B1B1B]">
-                                    {(item.stockOnHand ?? 0).toLocaleString()} Pcs
-                                  </td>
-                                  {isAdmin && (
-                                    <td className="py-3.5 px-4 text-right font-medium text-[#1B1B1B]">
-                                      {formatCurrency(item.costPrice)}
-                                    </td>
-                                  )}
-                                  <td className="py-3.5 px-4 text-right font-semibold text-[#16A34A]">
-                                    {formatCurrency(item.stockValue)}
-                                  </td>
-                                </tr>
-                              ))}
-                            </tbody>
-                          </table>
-                        </div>
-                      )}
-                    </div>
-                  ))}
                 </div>
               ) : (
                 /* Flat Standard Table (Matches Screenshot 1 & 2) */
@@ -1362,7 +1200,7 @@ const InventoryAgingReport = () => {
             </div>
 
             {/* Pagination Footer */}
-            {!loading && !groupByBracketView && processedItems.length > 0 && itemsPerPage !== "all" && totalPages > 1 && (
+            {!loading && processedItems.length > 0 && itemsPerPage !== "all" && totalPages > 1 && (
               <div className="bg-[#FAFAFA] border-t border-[#EAEAEA] px-5 py-3 flex items-center justify-between text-[12px] text-[#6A6A6A]">
                 <div>
                   Showing {(currentPage - 1) * parseInt(itemsPerPage, 10) + 1} to{" "}

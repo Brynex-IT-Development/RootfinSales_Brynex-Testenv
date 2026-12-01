@@ -1,7 +1,8 @@
 import { useState, useEffect } from "react";
 import { useParams, useNavigate, Link } from "react-router-dom";
-import { ArrowLeft, Edit, Printer, ChevronDown, MoreVertical } from "lucide-react";
+import { ArrowLeft, Edit, Printer } from "lucide-react";
 import Header from "../components/Header";
+import AdjustmentStatusControl from "../components/AdjustmentStatusControl";
 import baseUrl from "../api/api";
 import useSidebar from "../hooks/useSidebar";
 import { findStore, getStoreGstin, useActiveStores } from "../utils/storeService";
@@ -115,12 +116,12 @@ const InventoryAdjustmentDetail = () => {
       <Header title="Adjustment Details" />
       <div className={`transition-all duration-300 ${isSidebarOpen ? 'ml-[240px]' : 'ml-0'}`}>
         {/* Clean Page Title Header */}
-        <div className="bg-white px-6 md:px-8 py-4 border-b border-[#E5E5E5] flex items-center justify-between">
+        <div className="no-print bg-white px-6 md:px-8 py-4 border-b border-[#E5E5E5] flex items-center justify-between">
           <h1 className="text-[18px] font-semibold text-[#212121]">Adjustment Details</h1>
         </div>
         <div className="p-5 md:p-6">
       {/* Top Bar with Actions */}
-      <div className="mb-5 flex flex-wrap items-center justify-between gap-3 bg-white rounded-[12px] border border-[#E5E5E5] px-4 py-3 shadow-[0_1px_2px_rgba(0,0,0,0.02)]">
+      <div className="no-print mb-5 flex flex-wrap items-center justify-between gap-3 bg-white rounded-[12px] border border-[#E5E5E5] px-4 py-3 shadow-[0_1px_2px_rgba(0,0,0,0.02)]">
         <div className="flex flex-wrap items-center gap-2.5">
           <Link
             to="/inventory/adjustments"
@@ -145,6 +146,11 @@ const InventoryAdjustmentDetail = () => {
           </button>
         </div>
         <div className="flex items-center gap-3">
+          <AdjustmentStatusControl
+            adjustmentId={adjustment._id || adjustment.id || id}
+            status={adjustment.status}
+            onChanged={(updated) => setAdjustment((prev) => ({ ...prev, ...updated }))}
+          />
           <label className="flex items-center gap-2 text-[13px] font-medium text-[#525252] cursor-pointer">
             <input
               type="checkbox"
@@ -154,9 +160,6 @@ const InventoryAdjustmentDetail = () => {
             />
             Show PDF View
           </label>
-          <button className="p-1.5 rounded-[8px] hover:bg-[#F4F4F5] transition-colors">
-            <MoreVertical size={16} className="text-[#7A7A7A]" />
-          </button>
         </div>
       </div>
       

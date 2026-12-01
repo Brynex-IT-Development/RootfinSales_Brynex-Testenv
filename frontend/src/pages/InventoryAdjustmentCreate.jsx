@@ -7,7 +7,43 @@ import baseUrl from "../api/api";
 import { mapLocNameToWarehouse as mapWarehouse } from "../utils/warehouseMapping";
 import useSidebar from "../hooks/useSidebar";
 import Header from "../components/Header";
-import { getActiveStores, getUserStoreName } from "../utils/storeService";
+import { getActiveStores, getUserStoreName, isSameStore } from "../utils/storeService";
+import { isAdminOrSuperAdmin } from "../utils/roleUtils";
+
+// Every item an adjustment can use: standalone items plus all item-group variants
+// (/api/shoe-sales/items returns both). Loaded once and shared by all rows for a minute.
+let adjustmentItemsCache = { promise: null, at: 0 };
+const loadAdjustmentItems = (apiUrl) => {
+  const fresh = adjustmentItemsCache.promise && Date.now() - adjustmentItemsCache.at < 60000;
+  if (!fresh) {
+    const params = new URLSearchParams({ page: "1", limit: "10000", isAdmin: "true" });
+    adjustmentItemsCache = {
+      at: Date.now(),
+      promise: fetch(`${apiUrl}/api/shoe-sales/items?${params}`)
+        .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
+        .then((data) => {
+          const list = Array.isArray(data) ? data : (data.items || []);
+          const seen = new Set();
+          return list
+            .filter((item) => item && item.isActive !== false)
+            .map((item) => ({ ...item, groupName: item.groupName || item.itemGroupName || "" }))
+            .filter((item) => {
+              const key = String(item._id || `${item.itemGroupId || ""}:${item.sku || item.itemName}`);
+              if (seen.has(key)) return false;
+              seen.add(key);
+              return true;
+            });
+        })
+        .catch((error) => {
+          adjustmentItemsCache = { promise: null, at: 0 };
+          throw error;
+        }),
+    };
+  }
+  return adjustmentItemsCache.promise;
+};
+
+const ITEM_RENDER_STEP = 50;
 
 // Compact Custom Dropdown Component
 const CompactDropdown = ({ value, onChange, options, placeholder = "Select...", required = false }) => {
@@ -151,90 +187,33 @@ const CompactDropdown = ({ value, onChange, options, placeholder = "Select...", 
 };
 
 // ItemDropdown Component
-const ItemDropdown = ({ rowId, value, onChange, warehouse, onStockFetched, userWarehouse, isAdmin, selectedWarehouse }) => {
+const ItemDropdown = ({ value, onChange, warehouse, onStockFetched }) => {
   const API_URL = baseUrl?.baseUrl?.replace(/\/$/, "") || "http://localhost:7000";
   const buttonRef = useRef(null);
   const dropdownRef = useRef(null);
   const [isOpen, setIsOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
   const [items, setItems] = useState([]);
-  const [itemGroups, setItemGroups] = useState([]);
   const [loading, setLoading] = useState(false);
   const [selectedItem, setSelectedItem] = useState(null);
-  const [dropdownPos, setDropdownPos] = useState({
-    top: 0,
-    left: 0,
-    width: 0,
-  });
+  const [dropdownPos, setDropdownPos] = useState({ top: 0, left: 0, width: 0, maxHeight: 300 });
+  const [visibleCount, setVisibleCount] = useState(ITEM_RENDER_STEP);
 
-  // Fetch items and item groups
+  // Load all items (standalone + item-group variants). Previously only the first 100,
+  // filtered to items already stocked in the selected store, and item-group variants were
+  // never added because the groups list returns `items` as a count, not an array.
   useEffect(() => {
-    const fetchItems = async () => {
-      setLoading(true);
-      try {
-        const targetWarehouse = selectedWarehouse || warehouse || (isAdmin ? null : userWarehouse);
-        
-        const itemsParams = new URLSearchParams({
-          page: "1",
-          limit: "100",
-        });
-        if (targetWarehouse) {
-          itemsParams.append("warehouse", targetWarehouse);
-          itemsParams.append("isAdmin", isAdmin ? "true" : "false");
-        }
-        
-        const itemsResponse = await fetch(`${API_URL}/api/shoe-sales/items?${itemsParams}`);
-        let itemsList = [];
-        if (itemsResponse.ok) {
-          const itemsData = await itemsResponse.json();
-          itemsList = Array.isArray(itemsData) ? itemsData : (itemsData.items || []);
-        }
-        
-        const groupsParams = new URLSearchParams({
-          page: "1",
-          limit: "100",
-        });
-        if (targetWarehouse) {
-          groupsParams.append("warehouse", targetWarehouse);
-          groupsParams.append("isAdmin", isAdmin ? "true" : "false");
-        }
-        
-        const groupsResponse = await fetch(`${API_URL}/api/shoe-sales/item-groups?${groupsParams}`);
-        let groupsList = [];
-        if (groupsResponse.ok) {
-          const groupsData = await groupsResponse.json();
-          groupsList = Array.isArray(groupsData) ? groupsData : (groupsData.groups || groupsData.itemGroups || []);
-        }
-        
-        const groupItems = [];
-        groupsList.forEach(group => {
-          if (group.items && Array.isArray(group.items)) {
-            group.items.forEach(item => {
-              if (item) {
-                groupItems.push({
-                  _id: item._id || `${group._id}_${item.name}`,
-                  ...item,
-                  itemName: item.name || item.itemName,
-                  itemGroupId: group._id,
-                  groupName: group.name,
-                  isFromGroup: true,
-                });
-              }
-            });
-          }
-        });
-        
-        setItems([...itemsList, ...groupItems]);
-        setItemGroups(groupsList);
-      } catch (error) {
+    let cancelled = false;
+    setLoading(true);
+    loadAdjustmentItems(API_URL)
+      .then((list) => { if (!cancelled) setItems(list); })
+      .catch((error) => {
         console.error("Error fetching items:", error);
-        setItems([]);
-      } finally {
-        setLoading(false);
-      }
-    };
-    fetchItems();
-  }, [API_URL, userWarehouse, isAdmin, selectedWarehouse, warehouse]);
+        if (!cancelled) setItems([]);
+      })
+      .finally(() => { if (!cancelled) setLoading(false); });
+    return () => { cancelled = true; };
+  }, [API_URL]);
 
   useEffect(() => {
     if (value) {
@@ -297,20 +276,10 @@ const ItemDropdown = ({ rowId, value, onChange, warehouse, onStockFetched, userW
           let availableStock = 0;
           
           if (stockData.warehouseStocks && Array.isArray(stockData.warehouseStocks)) {
-            const normalizedWarehouse = mapWarehouse(warehouse || "");
-            const warehouseLower = normalizedWarehouse.toLowerCase().trim();
-            
-            const matchingStock = stockData.warehouseStocks.find(ws => {
-              if (!ws.warehouse) return false;
-              const normalizedStockWarehouse = mapWarehouse(ws.warehouse.toString());
-              const wsLower = normalizedStockWarehouse.toLowerCase().trim();
-              return wsLower === warehouseLower || wsLower.includes(warehouseLower) || warehouseLower.includes(wsLower);
-            });
-            
-            if (matchingStock) {
-              const stockOnHand = parseFloat(matchingStock.stockOnHand) || 0;
-              availableStock = stockOnHand;
-            }
+            // Exact store match ("Store 1" must not pick up "Store 10")
+            availableStock = stockData.warehouseStocks
+              .filter((ws) => ws?.warehouse && isSameStore(ws.warehouse, warehouse))
+              .reduce((sum, ws) => sum + (parseFloat(ws.stockOnHand) || 0), 0);
           }
           
           if (onStockFetchedRef.current) {
@@ -325,13 +294,24 @@ const ItemDropdown = ({ rowId, value, onChange, warehouse, onStockFetched, userW
     fetchStock();
   }, [selectedItem, warehouse, API_URL]);
 
+  // Below the field when there is room, otherwise above it; list height capped to the space.
   const updatePos = () => {
     if (!buttonRef.current) return;
     const rect = buttonRef.current.getBoundingClientRect();
+    const GAP = 2;
+    const MARGIN = 12;
+    const SEARCH_BAR = 46;
+    const spaceBelow = window.innerHeight - rect.bottom - GAP - MARGIN;
+    const spaceAbove = rect.top - GAP - MARGIN;
+    const openUp = spaceBelow < 260 && spaceAbove > spaceBelow;
+    const available = openUp ? spaceAbove : spaceBelow;
+    const width = Math.min(Math.max(rect.width, 360), window.innerWidth - 2 * MARGIN);
     setDropdownPos({
-      top: rect.bottom + 2,
-      left: rect.left,
-      width: Math.max(rect.width, 360),
+      top: openUp ? undefined : rect.bottom + GAP,
+      bottom: openUp ? window.innerHeight - rect.top + GAP : undefined,
+      left: Math.max(MARGIN, Math.min(rect.left, window.innerWidth - width - MARGIN)),
+      width,
+      maxHeight: Math.max(120, Math.min(360, available - SEARCH_BAR)),
     });
   };
 
@@ -340,6 +320,10 @@ const ItemDropdown = ({ rowId, value, onChange, warehouse, onStockFetched, userW
     if (!isOpen) updatePos();
     setIsOpen((p) => !p);
   };
+
+  useEffect(() => {
+    setVisibleCount(ITEM_RENDER_STEP);
+  }, [searchTerm, isOpen]);
 
   useEffect(() => {
     const handleClick = (e) => {
@@ -383,12 +367,22 @@ const ItemDropdown = ({ rowId, value, onChange, warehouse, onStockFetched, userW
   };
 
   const filteredItems = items.filter((item) => {
-    const searchLower = searchTerm.toLowerCase();
+    const searchLower = searchTerm.toLowerCase().trim();
+    if (!searchLower) return true;
     const itemName = (item.itemName || item.name || "").toLowerCase();
     const sku = (item.sku || "").toLowerCase();
     const groupName = (item.groupName || "").toLowerCase();
     return itemName.includes(searchLower) || sku.includes(searchLower) || groupName.includes(searchLower);
   });
+  const shownItems = filteredItems.slice(0, visibleCount);
+
+  // Render the list in steps of 50 as the user scrolls (thousands of items stay fast)
+  const handleListScroll = (e) => {
+    const el = e.currentTarget;
+    if (el.scrollTop + el.clientHeight >= el.scrollHeight - 40 && visibleCount < filteredItems.length) {
+      setVisibleCount((count) => count + ITEM_RENDER_STEP);
+    }
+  };
 
   const dropdownPortal = isOpen ? (
     <div
@@ -396,6 +390,7 @@ const ItemDropdown = ({ rowId, value, onChange, warehouse, onStockFetched, userW
       style={{
         position: "fixed",
         top: dropdownPos.top,
+        bottom: dropdownPos.bottom,
         left: dropdownPos.left,
         width: dropdownPos.width,
         zIndex: 999999,
@@ -414,7 +409,11 @@ const ItemDropdown = ({ rowId, value, onChange, warehouse, onStockFetched, userW
             autoFocus
           />
         </div>
-        <div className="py-1 max-h-[300px] overflow-y-auto rf-select__menu-list" style={{ scrollbarWidth: "thin" }}>
+        <div
+          className="py-1 overflow-y-auto rf-select__menu-list"
+          style={{ scrollbarWidth: "thin", maxHeight: dropdownPos.maxHeight }}
+          onScroll={handleListScroll}
+        >
           {loading ? (
             <div className="px-4 py-6 text-center text-[12px] text-[#7A7A7A]">Loading items...</div>
           ) : filteredItems.length === 0 ? (
@@ -422,7 +421,7 @@ const ItemDropdown = ({ rowId, value, onChange, warehouse, onStockFetched, userW
               {searchTerm ? "No matching items found" : "No items available"}
             </div>
           ) : (
-            filteredItems.map((item) => {
+            shownItems.map((item) => {
               const isSelected = (typeof value === "object" && value?._id === item._id) || 
                                  (typeof value === "string" && value === (item.itemName || item.name || item._id));
               
@@ -452,6 +451,11 @@ const ItemDropdown = ({ rowId, value, onChange, warehouse, onStockFetched, userW
               );
             })
           )}
+          {!loading && filteredItems.length > shownItems.length && (
+            <div className="px-3.5 py-2 text-center text-[11px] text-[#7A7A7A]">
+              Showing {shownItems.length} of {filteredItems.length} items — scroll for more or type to search
+            </div>
+          )}
         </div>
       </div>
     </div>
@@ -465,7 +469,7 @@ const ItemDropdown = ({ rowId, value, onChange, warehouse, onStockFetched, userW
           onClick={toggleDropdown}
           type="text"
           readOnly
-          placeholder="Type of click to select an item"
+          placeholder="Type or click to select an item"
           value={selectedItem ? (selectedItem.itemName || selectedItem.name || "") : ""}
           className="rf-input !h-[40px] cursor-pointer bg-white"
         />
@@ -485,7 +489,8 @@ const InventoryAdjustmentCreate = () => {
   const userStr = localStorage.getItem("rootfinuser");
   const user = userStr ? JSON.parse(userStr) : null;
   const userId = user?.email || user?._id || user?.id || "";
-  const isAdmin = user?.power === "admin";
+  // Role-based admins (super_admin/admin) have no `power` field, so check the role too
+  const isAdmin = isAdminOrSuperAdmin(user) || (user?.power || "").toLowerCase() === "admin";
   
   const fallbackLocations = [];
   

@@ -66,6 +66,9 @@
   --rf-success: #16A34A;
   --rf-danger: #DC2626;
   --rf-warning: #EA580C;
+
+  /* Width of the icon rail (Nav.jsx); pages shift right by this much */
+  --sidebar-rail-width: 5rem;
 }
 
 body {
@@ -402,8 +405,9 @@ textarea::placeholder {
    ───────────────────────────────────────────────────────────── */
 /* Sidebar (Nav.jsx). Colours/layout live in Tailwind classes; these cover
    transitions and animations that must not be overridden by global button rules. */
+/* Tailwind v4 moves the drawer with the `translate` property, not `transform` */
 .rf-nav {
-  transition: width 300ms cubic-bezier(.4, 0, .2, 1), transform 300ms cubic-bezier(.4, 0, .2, 1);
+  transition: translate 300ms cubic-bezier(.4, 0, .2, 1);
 }
 
 .rf-nav-backdrop {
@@ -418,10 +422,6 @@ textarea::placeholder {
   transform: scale(0.96);
 }
 
-.rf-nav-chevron {
-  transition: transform 200ms ease;
-}
-
 .rf-nav-logo {
   transition: transform 200ms ease;
 }
@@ -430,19 +430,35 @@ textarea::placeholder {
   transform: scale(1.05);
 }
 
-@keyframes rfNavFadeUp {
+/* Focus ring for rail icons, the avatar and Logout. Plain CSS so it beats the
+   global `button:focus-visible` outline (unlayered rules outrank Tailwind utilities). */
+.rf-rail-focus:focus-visible {
+  outline: 2px solid rgb(246 130 95 / 0.7);
+  outline-offset: 2px;
+}
+
+/* Sub-menu rows cascade in; used through motion-safe:animate-[…] in Nav.jsx */
+@keyframes rf-rail-row-in {
   from {
     opacity: 0;
-    transform: translateY(14px);
+    translate: -6px 0;
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    translate: 0 0;
   }
 }
 
-.rf-nav-sub {
-  animation: rfNavFadeUp 220ms cubic-bezier(.4, 0, .2, 1) both;
+/* Rail labels (tooltips) */
+@keyframes rf-rail-tip-in {
+  from {
+    opacity: 0;
+    translate: -4px 0;
+  }
+  to {
+    opacity: 1;
+    translate: 0 0;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -1214,17 +1230,29 @@ button.action-delete-btn:hover {
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08) !important;
 }
 
-/* Page offset for the sidebar. Pages render ml-[240px] / ml-64 while the body has
-   `sidebar-open` (always set by Nav.jsx). Remap that to the 76px icon rail on desktop;
-   below lg the sidebar is an off-canvas drawer, so pages take the full width. */
-html body.sidebar-open :is(nav.bg-white, header.bg-white, .ml-64, [class*="ml-[240px]"], [class*="ml-[290px]"]):not(.rf-sidebar *) {
+/* Page offset for the icon rail. Pages were built for the old 240px sidebar and render
+   ml-[240px] (or ml-64 / ml-[290px]) while the body has `sidebar-open` (always set by Nav.jsx).
+   On desktop that becomes --sidebar-rail-width plus whatever gap a page added beyond 240px;
+   below lg the rail is an off-canvas drawer, so pages take the full width.
+   :where() keeps this base rule's specificity below the desktop rules that follow. */
+html body.sidebar-open :where(nav.bg-white, header.bg-white, .ml-64, [class*="ml-[240px]"], [class*="ml-[290px]"]):not(.rf-sidebar *) {
   margin-left: 0 !important;
   transition: margin-left 0.3s cubic-bezier(0.4, 0, 0.2, 1) !important;
 }
 
-@media (min-width: 1024px) {
-  html body.sidebar-open :is(nav.bg-white, header.bg-white, .ml-64, [class*="ml-[240px]"], [class*="ml-[290px]"]):not(.rf-sidebar *) {
-    margin-left: 76px !important;
+@media screen and (min-width: 1024px) {
+  html body.sidebar-open :is(nav.bg-white, header.bg-white, [class*="ml-[240px]"]):not(.rf-sidebar *) {
+    margin-left: var(--sidebar-rail-width) !important;
+  }
+
+  /* ml-64 = 256px: 16px beyond the old sidebar */
+  html body.sidebar-open .ml-64:not(.rf-sidebar *) {
+    margin-left: calc(var(--sidebar-rail-width) + 16px) !important;
+  }
+
+  /* ml-[290px]: 50px beyond the old sidebar */
+  html body.sidebar-open [class*="ml-[290px]"]:not(.rf-sidebar *) {
+    margin-left: calc(var(--sidebar-rail-width) + 50px) !important;
   }
 }
 

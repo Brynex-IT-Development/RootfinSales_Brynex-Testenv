@@ -2,7 +2,7 @@ import { useMemo, useState, useEffect, useRef, useCallback } from "react";
 import { useEnterToSave } from "../hooks/useEnterToSave";
 import { createPortal } from "react-dom";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { Search, Image as ImageIcon, ChevronDown, X, Settings, Pencil, Check, Plus, HelpCircle, ChevronUp, MessageCircle, ArrowLeft, Calendar } from "lucide-react";
+import { Search, Image as ImageIcon, ChevronDown, X, Settings, Pencil, Check, Plus, HelpCircle, ChevronUp, MessageCircle, ArrowLeft, Calendar, Banknote, Smartphone, CreditCard, Split } from "lucide-react";
 import Head from "../components/Head";
 import baseUrl from "../api/api";
 import { mapLocNameToWarehouse } from "../utils/warehouseMapping";
@@ -32,13 +32,51 @@ const useKeyboardShortcut = (key, ctrlKey, callback) => {
   }, [key, ctrlKey, callback]);
 };
 
+// One copy of the item list shared by every row. Each row used to download the
+// full list (up to 10,000 items) itself, so a new row showed "Loading items…"
+// and ignored Enter until its own copy arrived.
+const itemCatalog = { url: "", list: null, promise: null, fetchedAt: 0 };
+const CATALOG_MAX_AGE_MS = 30000;
+
+const loadItemCatalog = (apiUrl, { force = false } = {}) => {
+  if (itemCatalog.promise && itemCatalog.url === apiUrl) return itemCatalog.promise; // already loading
+  const fresh = itemCatalog.url === apiUrl && itemCatalog.list && Date.now() - itemCatalog.fetchedAt < CATALOG_MAX_AGE_MS;
+  if (fresh && !force) return Promise.resolve(itemCatalog.list);
+  itemCatalog.url = apiUrl;
+  itemCatalog.promise = fetch(`${apiUrl}/api/shoe-sales/items?page=1&limit=10000`)
+    .then((res) => {
+      if (!res.ok) throw new Error("Failed to fetch items");
+      return res.json();
+    })
+    .then((data) => {
+      const list = Array.isArray(data) ? data : Array.isArray(data?.items) ? data.items : [];
+      itemCatalog.list = list.filter((i) => i?.isActive !== false && String(i?.isActive).toLowerCase() !== "false");
+      itemCatalog.fetchedAt = Date.now();
+      return itemCatalog.list;
+    })
+    .finally(() => {
+      itemCatalog.promise = null;
+    });
+  return itemCatalog.promise;
+};
+
+// Only this many matches are drawn; typing narrows the list
+const ITEM_LIST_LIMIT = 100;
+
 // ItemDropdown Component - filters items by warehouse
-const ItemDropdown = ({ rowId, value, onChange, warehouse, onNewItem, isStoreUser = false }) => {
+const ItemDropdown = ({ rowId, value, onChange, warehouse, onNewItem, isStoreUser = false, onEnterNext, onEnterPrev, inputProps = {} }) => {
   const API_URL = baseUrl?.baseUrl?.replace(/\/$/, "") || "http://localhost:7000";
   const buttonRef = useRef(null);
   const dropdownRef = useRef(null);
+  const listRef = useRef(null);
+  // Set right before we hand focus back to the field ourselves (Esc), so that
+  // focus doesn't immediately pop the list open again.
+  const suppressOpenRef = useRef(false);
+  // True once the user moves through the list with the arrow keys
+  const navigatedRef = useRef(false);
   const [isOpen, setIsOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
+  const [highlight, setHighlight] = useState(0);
   const [items, setItems] = useState([]);
   const [loading, setLoading] = useState(false);
   const [selectedItem, setSelectedItem] = useState(null);
@@ -124,52 +162,33 @@ const ItemDropdown = ({ rowId, value, onChange, warehouse, onNewItem, isStoreUse
   };
 
   useEffect(() => {
-    const fetchItems = async () => {
-      setLoading(true);
-      try {
-        // Fetch all items (no limit - get all products)
-        const response = await fetch(`${API_URL}/api/shoe-sales/items?page=1&limit=10000`);
-        if (!response.ok) throw new Error("Failed to fetch items");
-        const data = await response.json();
-        
-        let itemsList = [];
-        if (Array.isArray(data)) {
-          itemsList = data;
-        } else if (data.items && Array.isArray(data.items)) {
-          itemsList = data.items;
-        }
-        
-        console.log(`📦 Fetched ${itemsList.length} items from API`);
-        
-        // Filter active items
-        const activeItems = itemsList.filter((i) => i?.isActive !== false && String(i?.isActive).toLowerCase() !== "false");
-        console.log(`✅ Active items: ${activeItems.length}`);
-        
-        // Filter by warehouse if warehouse is selected
-        const filteredItems = warehouse ? filterItemsByWarehouse(activeItems, warehouse) : activeItems;
-        console.log(`🏢 Items after warehouse filter (${warehouse || 'none'}): ${filteredItems.length}`);
-        
-        setItems(filteredItems);
-      } catch (error) {
+    let alive = true;
+    const apply = (all) => {
+      if (alive) setItems(warehouse ? filterItemsByWarehouse(all, warehouse) : all);
+    };
+    if (itemCatalog.list && itemCatalog.url === API_URL) apply(itemCatalog.list);
+    else setLoading(true);
+
+    loadItemCatalog(API_URL)
+      .then(apply)
+      .catch((error) => {
         console.error("Error fetching items:", error);
-        setItems([]);
-      } finally {
-        setLoading(false);
-      }
+        if (alive && !itemCatalog.list) setItems([]);
+      })
+      .finally(() => {
+        if (alive) setLoading(false);
+      });
+
+    // Stock changed (e.g. an invoice was saved): refresh the shared list once
+    const handleStockUpdate = () => {
+      loadItemCatalog(API_URL, { force: true }).then(apply).catch(() => {});
     };
-    fetchItems();
-    
-    // Listen for stock update events to refetch items
-    const handleStockUpdate = (event) => {
-      console.log("📦 Stock updated event received, refetching items...", event.detail);
-      fetchItems();
-    };
-    
     window.addEventListener("stockUpdated", handleStockUpdate);
-    
     return () => {
+      alive = false;
       window.removeEventListener("stockUpdated", handleStockUpdate);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [warehouse, API_URL]);
 
   useEffect(() => {
@@ -188,17 +207,21 @@ const ItemDropdown = ({ rowId, value, onChange, warehouse, onNewItem, isStoreUse
   const updatePos = () => {
     if (!buttonRef.current) return;
     const rect = buttonRef.current.getBoundingClientRect();
-    const dropdownWidth = 460;
-    const dropdownHeight = 420;
-    const spaceBelow = window.innerHeight - rect.bottom;
-    const spaceAbove = rect.top;
-    const openUpward = spaceBelow < dropdownHeight && spaceAbove > spaceBelow;
+    const dropdownWidth = 480;
+    // Open below the field whenever there's reasonable room; otherwise above,
+    // pinned to the field (no gap) and only as tall as the space allows.
+    const spaceBelow = window.innerHeight - rect.bottom - 12;
+    const spaceAbove = rect.top - 12;
+    const openUpward = spaceBelow < 260 && spaceAbove > spaceBelow;
+    const maxHeight = Math.max(180, Math.min(460, openUpward ? spaceAbove : spaceBelow));
     // Align to left edge of trigger, but clamp so it doesn't go off-screen right
     const left = Math.min(rect.left, window.innerWidth - dropdownWidth - 16);
     setDropdownPos({
-      top: openUpward ? rect.top - dropdownHeight - 4 : rect.bottom + 4,
+      top: openUpward ? undefined : rect.bottom + 4,
+      bottom: openUpward ? window.innerHeight - rect.top + 4 : undefined,
       left: Math.max(left, 8),
       width: dropdownWidth,
+      maxHeight,
       openUpward,
     });
   };
@@ -243,39 +266,137 @@ const ItemDropdown = ({ rowId, value, onChange, warehouse, onNewItem, isStoreUse
     };
   }, [isOpen]);
 
-  const filteredItems = items.filter((item) => {
-    const searchLower = searchTerm.toLowerCase();
-    const itemName = (item.itemName || "").toLowerCase();
-    const sku = (item.sku || "").toLowerCase();
-    return itemName.includes(searchLower) || sku.includes(searchLower);
-  });
+  const searchLower = searchTerm.trim().toLowerCase();
+  const filteredItems = searchLower
+    ? items.filter((item) =>
+        (item.itemName || "").toLowerCase().includes(searchLower) ||
+        (item.sku || "").toLowerCase().includes(searchLower))
+    : items;
+  // Drawing thousands of rows made the list slow to open on every row
+  const shownItems = filteredItems.slice(0, ITEM_LIST_LIMIT);
 
-  // Auto-select when only one item matches (for barcode scanning)
+  // Barcode scanners without an Enter suffix: pick the item once the scanned
+  // text is exactly its SKU (or full name). A partly typed name is never
+  // picked on its own, so the cursor doesn't jump away mid-word.
   useEffect(() => {
-    // Only auto-select if:
-    // 1. Dropdown is open
-    // 2. There's a search term (user typed/scanned something)
-    // 3. Exactly 1 filtered item
-    // 4. Item is not already selected
-    if (isOpen && searchTerm && searchTerm.length >= 3 && filteredItems.length === 1 && !selectedItem) {
-      console.log(`🎯 INVOICE AUTO-SELECT: Only 1 item matches "${searchTerm}"`);
-      console.log(`   Item:`, filteredItems[0]);
-      
-      // Auto-select after 300ms to ensure user finished typing
-      const timer = setTimeout(() => {
-        console.log(`✅ INVOICE AUTO-SELECTING single match:`, filteredItems[0]);
-        handleSelectItem(filteredItems[0]);
-      }, 300);
-      
-      return () => clearTimeout(timer);
-    }
-  }, [isOpen, searchTerm, filteredItems, selectedItem]);
+    if (!isOpen || selectedItem || searchLower.length < 3 || filteredItems.length !== 1) return;
+    const only = filteredItems[0];
+    const exact = (only.sku || "").toLowerCase() === searchLower || (only.itemName || "").toLowerCase() === searchLower;
+    if (!exact || stockFor(only) <= 0) return;
+    const timer = setTimeout(() => handleSelectItem(only), 300);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, searchLower, filteredItems.length, selectedItem]);
 
   const handleSelectItem = (item) => {
-    onChange(item);
-    setSelectedItem(item);
+    // The page may add the item to a row that already has it instead (returns false)
+    const taken = onChange(item);
+    if (taken !== false) setSelectedItem(item);
     setIsOpen(false);
     setSearchTerm("");
+  };
+
+  // Stock the user can sell from the selected warehouse ("Warehouse" = all combined)
+  const stockFor = (item) => {
+    const stocks = Array.isArray(item?.warehouseStocks) ? item.warehouseStocks : [];
+    const usable = (ws) => Math.max(0, parseFloat(ws.availableForSale) || parseFloat(ws.stockOnHand) || 0);
+    const isWarehouse = warehouse && warehouse.toLowerCase().trim() === "warehouse";
+    if (!warehouse || isWarehouse) return stocks.reduce((sum, ws) => sum + usable(ws), 0);
+    const target = mapLocNameToWarehouse(warehouse).toLowerCase().trim();
+    const match = stocks.find((ws) => {
+      if (!ws.warehouse) return false;
+      const name = mapLocNameToWarehouse(ws.warehouse.toString()).toLowerCase().trim();
+      if (isStoreUser && name === "warehouse") return false;
+      return name === target || name.includes(target) || target.includes(name);
+    });
+    return match ? usable(match) : 0;
+  };
+
+  // Where the highlight starts whenever the list changes: on the row's current
+  // item if nothing is typed (so Enter keeps it), else on the first sellable match
+  useEffect(() => {
+    if (!isOpen) return;
+    navigatedRef.current = false;
+    if (selectedItem && !searchLower) {
+      setHighlight(shownItems.findIndex((it) => it._id === selectedItem._id));
+    } else {
+      const first = shownItems.findIndex((it) => stockFor(it) > 0);
+      setHighlight(first < 0 ? 0 : first);
+    }
+    if (listRef.current) listRef.current.scrollTop = 0;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, searchLower, items]);
+
+  // Keep the keyboard highlight visible. Only the list scrolls (never the
+  // page), and only for arrow keys, so the list doesn't move under the mouse.
+  useEffect(() => {
+    if (!isOpen || !navigatedRef.current) return;
+    const list = listRef.current;
+    const row = list?.querySelector(`[data-idx="${highlight}"]`);
+    if (!list || !row) return;
+    const top = row.offsetTop;
+    const bottom = top + row.offsetHeight;
+    if (top < list.scrollTop) list.scrollTop = top;
+    else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
+  }, [highlight, isOpen]);
+
+  const closeAndRefocus = () => {
+    setIsOpen(false);
+    setSearchTerm("");
+    suppressOpenRef.current = true;
+    buttonRef.current?.focus();
+  };
+
+  const handleSearchKeyDown = (e) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (shownItems.length === 0) return;
+      navigatedRef.current = true;
+      const step = e.key === "ArrowDown" ? 1 : -1;
+      // Skip out-of-stock rows: they can't be picked anyway
+      setHighlight((h) => {
+        const from = h < 0 ? (step > 0 ? -1 : 0) : h;
+        for (let n = 1; n <= shownItems.length; n++) {
+          const i = (from + step * n + shownItems.length * n) % shownItems.length;
+          if (stockFor(shownItems[i]) > 0) return i;
+        }
+        return h;
+      });
+      return;
+    }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeAndRefocus();
+      return;
+    }
+    if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
+    // Handled here; the page-level Enter navigation skips prevented events
+    e.preventDefault();
+
+    // Shift+Enter: back to the previous field
+    if (e.shiftKey) {
+      setIsOpen(false);
+      setSearchTerm("");
+      onEnterPrev?.();
+      return;
+    }
+
+    const term = searchLower;
+    // Nothing typed on a row that already has an item: keep it and move on
+    // (re-picking it would reset a changed rate)
+    if (!term && !navigatedRef.current && selectedItem) {
+      setIsOpen(false);
+      setSearchTerm("");
+      onEnterNext?.();
+      return;
+    }
+    // Otherwise Enter takes the highlighted item. A scanned code picks its
+    // exact SKU rather than the first partial match.
+    const exact = term && !navigatedRef.current && filteredItems.find(
+      (it) => (it.sku || "").toLowerCase() === term || (it.itemName || "").toLowerCase() === term
+    );
+    const pick = exact || shownItems[highlight];
+    if (pick && stockFor(pick) > 0) handleSelectItem(pick);
   };
 
   const getStockInWarehouse = (item, targetWarehouse, isStoreUserParam = false) => {
@@ -311,14 +432,18 @@ const ItemDropdown = ({ rowId, value, onChange, warehouse, onNewItem, isStoreUse
       style={{
         position: "fixed",
         top: dropdownPos.top,
+        bottom: dropdownPos.bottom,
         left: dropdownPos.left,
         width: dropdownPos.width,
         zIndex: 999999,
       }}
       className={dropdownPos.openUpward ? "dropdown-animate-up" : "dropdown-animate"}
     >
-      <div className="rounded-none shadow-2xl bg-white border border-[#e2e8f0] overflow-hidden" style={{ width: '100%' }}>
-        <div className="flex items-center gap-2 border-b border-[#f1f5f9] px-3 py-2 bg-white">
+      <div
+        className="flex flex-col rounded-lg shadow-2xl bg-white border border-[#e2e8f0] overflow-hidden"
+        style={{ width: "100%", maxHeight: dropdownPos.maxHeight || 440 }}
+      >
+        <div className="flex shrink-0 items-center gap-2 border-b border-[#f1f5f9] px-3 py-2 bg-white">
           <Search size={14} className="text-[#9ca3af] shrink-0" />
           <input
             type="text"
@@ -327,10 +452,26 @@ const ItemDropdown = ({ rowId, value, onChange, warehouse, onNewItem, isStoreUse
             placeholder="Search items..."
             className="h-7 w-full border-none bg-transparent text-sm text-[#111827] outline-none placeholder:text-[#9ca3af]"
             onClick={(e) => e.stopPropagation()}
+            onKeyDown={handleSearchKeyDown}
+            onFocus={(e) => {
+              // keep the caret after the first typed letter
+              const end = e.target.value.length;
+              e.target.setSelectionRange(end, end);
+            }}
+            onBlur={(e) => {
+              // The cursor went to another field (Tab, a jump to another row…):
+              // close the list. Clicks inside the list give no relatedTarget,
+              // so they keep it open.
+              const to = e.relatedTarget;
+              if (to && !dropdownRef.current?.contains(to) && to !== buttonRef.current) {
+                setIsOpen(false);
+                setSearchTerm("");
+              }
+            }}
             autoFocus
           />
         </div>
-        <div className="py-2 max-h-[400px] overflow-y-auto overflow-x-hidden" style={{ scrollbarWidth: 'thin', scrollbarColor: '#d3d3d3 #f5f5f5' }}>
+        <div ref={listRef} className="relative min-h-0 flex-1 py-1 overflow-y-auto overflow-x-hidden" style={{ scrollbarWidth: 'thin', scrollbarColor: '#d3d3d3 #f5f5f5' }}>
           {loading ? (
             <div className="px-4 py-8 text-center text-sm text-[#64748b]">Loading items...</div>
           ) : filteredItems.length === 0 ? (
@@ -338,53 +479,10 @@ const ItemDropdown = ({ rowId, value, onChange, warehouse, onNewItem, isStoreUse
               {searchTerm ? "No items found" : warehouse ? `No items available in ${warehouse}` : "No items available"}
             </div>
           ) : (
-            filteredItems.map((item) => {
-              // Get available stock - use availableForSale directly (same as item details page)
-              const getAvailableStock = (item, targetWarehouse, isStoreUserParam = false) => {
-                if (!item.warehouseStocks || !Array.isArray(item.warehouseStocks) || !targetWarehouse) return 0;
-                
-                // Use warehouse mapping to normalize target warehouse name
-                const normalizedTargetWarehouse = mapLocNameToWarehouse(targetWarehouse);
-                const targetWarehouseLower = normalizedTargetWarehouse.toLowerCase().trim();
-                
-                const matchingStock = item.warehouseStocks.find(ws => {
-                  if (!ws.warehouse) return false;
-                  
-                  // Normalize the stock warehouse name using the same mapping
-                  const normalizedStockWarehouse = mapLocNameToWarehouse(ws.warehouse.toString());
-                  const stockWarehouse = normalizedStockWarehouse.toLowerCase().trim();
-                  
-                  if (isStoreUserParam && stockWarehouse === "warehouse") {
-                    return false;
-                  }
-                  
-                  // Check for exact match first, then partial matches
-                  return stockWarehouse === targetWarehouseLower || 
-                         stockWarehouse.includes(targetWarehouseLower) ||
-                         targetWarehouseLower.includes(stockWarehouse);
-                });
-                
-                if (!matchingStock) return 0;
-                // Use availableForSale directly, fallback to stockOnHand if not available
-                const availableForSale = parseFloat(matchingStock.availableForSale) || parseFloat(matchingStock.stockOnHand) || 0;
-                return Math.max(0, availableForSale);
-              };
-
-              // Get total available stock (all warehouses combined)
-              const getTotalAvailableStock = (item) => {
-                if (!item.warehouseStocks || !Array.isArray(item.warehouseStocks)) return 0;
-                return item.warehouseStocks.reduce((sum, ws) => {
-                  // Use availableForSale directly, fallback to stockOnHand if not available
-                  const availableForSale = parseFloat(ws.availableForSale) || parseFloat(ws.stockOnHand) || 0;
-                  return sum + Math.max(0, availableForSale);
-                }, 0);
-              };
-              
-              // For "Warehouse", show combined stock from all warehouses
-              const isWarehouse = warehouse && warehouse.toLowerCase().trim() === "warehouse";
-              const availableStock = isWarehouse ? getTotalAvailableStock(item) : (warehouse ? getAvailableStock(item, warehouse, isStoreUser) : getTotalAvailableStock(item));
+            shownItems.map((item, idx) => {
+              const availableStock = stockFor(item);
               const isOutOfStock = availableStock <= 0;
-              const purchaseRate = typeof item.sellingPrice === 'number' ? item.sellingPrice : (typeof item.costPrice === 'number' ? item.costPrice : 0);
+              const price = typeof item.sellingPrice === 'number' ? item.sellingPrice : (typeof item.costPrice === 'number' ? item.costPrice : 0);
               const isSelected = (typeof value === 'object' && value?._id === item._id) || 
                                  (typeof value === 'string' && value === (item.itemName || item._id));
               
@@ -394,25 +492,31 @@ const ItemDropdown = ({ rowId, value, onChange, warehouse, onNewItem, isStoreUse
               return (
                 <div
                   key={item._id}
+                  data-idx={idx}
                   onClick={() => !isOutOfStock && handleSelectItem(item)}
-                  className={`px-4 py-3 transition-colors border-b border-[#f1f5f9] last:border-0 ${
+                  className={`px-4 py-2.5 border-b border-[#f1f5f9] last:border-0 ${
                     isOutOfStock ? "opacity-40 cursor-not-allowed" : "cursor-pointer"
-                  } ${isSelected ? "bg-[#f0f4ff]" : "hover:bg-[#f8fafc]"}`}
+                  } ${
+                    idx === highlight
+                      ? "bg-[#FFF1EC] shadow-[inset_3px_0_0_0_#F46A43]"
+                      : isSelected ? "bg-[#f0f4ff]" : "hover:bg-[#f8fafc]"
+                  }`}
                 >
                   <div className="flex items-center justify-between gap-4">
                     <div className="flex-1 min-w-0">
                       <div className={`text-sm font-semibold ${isSelected ? "text-[#4f46e5]" : "text-[#111827]"}`}>
                         {item.itemName || "Unnamed Item"}
-                        {isOutOfStock && <span className="ml-2 text-xs font-normal text-[#ef4444]">(Out of Stock)</span>}
                       </div>
                       <div className="text-xs text-[#9ca3af] mt-0.5">
-                        SKU: {item.sku || "N/A"} · Purchase Rate: ₹{purchaseRate.toFixed(2)}
+                        {item.sku || "No SKU"}
                       </div>
                     </div>
                     <div className="text-right shrink-0">
-                      <div className="text-xs text-[#6b7280]">Stock on Hand</div>
-                      <div className={`text-sm font-semibold ${isOutOfStock ? "text-[#ef4444]" : "text-[#16a34a]"}`}>
-                        {availableStock.toFixed(2)} pcs
+                      <div className="text-sm font-semibold text-[#111827] tabular-nums">
+                        ₹{price.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+                      </div>
+                      <div className={`text-xs font-medium ${isOutOfStock ? "text-[#ef4444]" : "text-[#16a34a]"}`}>
+                        {isOutOfStock ? "Out of stock" : `${Number.isInteger(availableStock) ? availableStock : availableStock.toFixed(2)} in stock`}
                       </div>
                     </div>
                   </div>
@@ -421,8 +525,13 @@ const ItemDropdown = ({ rowId, value, onChange, warehouse, onNewItem, isStoreUse
             })
           )}
         </div>
+        {filteredItems.length > shownItems.length && (
+          <div className="shrink-0 border-t border-[#f1f5f9] px-4 py-1.5 text-[11px] text-[#9ca3af]">
+            {shownItems.length} of {filteredItems.length.toLocaleString("en-IN")} shown
+          </div>
+        )}
         {onNewItem && (
-          <div className="border-t border-[#e2e8f0] px-3 py-2 bg-[#fafbff]">
+          <div className="shrink-0 border-t border-[#e2e8f0] px-3 py-1.5 bg-[#fafbff]">
             <div
               onClick={() => {
                 onNewItem();
@@ -462,13 +571,41 @@ const ItemDropdown = ({ rowId, value, onChange, warehouse, onNewItem, isStoreUse
               setIsOpen(false);
             }
           }}
-          onFocus={() => {
+          onFocus={(e) => {
+            // Reached by keyboard (Enter / Add Row) or after Esc: stay closed.
+            // Typing, ↓ or a click opens the list.
+            if (suppressOpenRef.current || e.currentTarget.dataset.quietFocus) {
+              suppressOpenRef.current = false;
+              delete e.currentTarget.dataset.quietFocus;
+              return;
+            }
             if (!isOpen) {
               setIsOpen(true);
               updatePos();
             }
           }}
-          placeholder="Type of click to select an item"
+          onClick={() => {
+            if (!isOpen) {
+              setIsOpen(true);
+              updatePos();
+            }
+          }}
+          onKeyDown={(e) => {
+            if (isOpen) return;
+            if (e.key === "ArrowDown") {
+              e.preventDefault();
+              setIsOpen(true);
+              updatePos();
+            } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+              // Start a fresh search with this letter (also how a scan begins)
+              e.preventDefault();
+              setSearchTerm(e.key);
+              setIsOpen(true);
+              updatePos();
+            }
+          }}
+          {...inputProps}
+          placeholder="Scan or type item name / SKU"
           className="w-full h-9 rounded-none border border-[#e5e7eb] bg-white px-2.5 text-xs text-[#111827] placeholder:text-[#9ca3af] focus:border-[#F46A43] focus:outline-none transition-colors"
         />
       </div>
@@ -494,6 +631,10 @@ const blankLineItem = () => ({
   remarks: "",
   rate: 0,
   tax: "",
+  // Per-item discount: a % of (qty × rate) or a flat ₹ amount off this line
+  discountValue: "",
+  discountType: "%",
+  discountAmount: 0,
   amount: 0,
   baseAmount: 0,
   discountedAmount: 0,
@@ -508,6 +649,68 @@ const blankLineItem = () => ({
   igstPercent: 0,
   isInterState: false,
 });
+
+const lineHasItem = (li) => Boolean(li?.itemData || (typeof li?.item === "string" && li.item.trim()));
+
+const lineGross = (li) => round2((parseFloat(li?.quantity) || 0) * (parseFloat(li?.rate) || 0));
+
+// Rupee value of a line's own discount, never more than the line itself
+const lineDiscountOf = (li) => {
+  const gross = lineGross(li);
+  const value = parseFloat(li?.discountValue);
+  if (!gross || !Number.isFinite(value) || value <= 0) return 0;
+  const raw = li.discountType === "₹" ? value : (gross * Math.min(value, 100)) / 100;
+  return round2(Math.min(raw, gross));
+};
+
+// A discount bigger than the line (or over 100%) is a typo; it blocks saving
+const lineDiscountError = (li) => {
+  const value = parseFloat(li?.discountValue);
+  if (!Number.isFinite(value) || value <= 0) return "";
+  if (li.discountType === "%") return value > 100 ? "Discount can't be more than 100%" : "";
+  return value > lineGross(li) ? "Discount is more than the line amount" : "";
+};
+
+// Where Enter goes from each cell of an item row. The main path is
+// Item → Qty → Rate → Discount → next row; Size and Remarks are filled
+// automatically or rarely, so they're only visited when clicked into.
+// null = end of the row.
+const ROW_NEXT = { item: "quantity", size: "quantity", quantity: "rate", rate: "discount", discount: null, remarks: null };
+// Shift+Enter goes back along the same path
+const ROW_PREV = { quantity: "item", rate: "quantity", discount: "rate", size: "item", remarks: "discount", item: null };
+const SKIP_INPUT_TYPES = new Set(["checkbox", "radio", "button", "submit", "reset", "file", "hidden", "range", "color"]);
+
+const isEnterField = (el) => {
+  if (!el || el.disabled || el.tabIndex < 0) return false;
+  if (el.closest("[data-enter-skip]")) return false;
+  if (el.tagName === "BUTTON" && !el.hasAttribute("data-enter-target")) return false;
+  if (el.tagName === "INPUT" && (el.readOnly || SKIP_INPUT_TYPES.has(el.type))) return false;
+  return el.getClientRects().length > 0;
+};
+
+// Payment choices, in on-screen order (2 × 2 grid)
+const PAY_OPTIONS = [
+  { id: "cash", label: "Cash", method: "Cash", Icon: Banknote },
+  { id: "upi", label: "UPI", method: "UPI", Icon: Smartphone },
+  { id: "bank", label: "Card / Bank", method: "Card / Bank", Icon: CreditCard },
+  { id: "split", label: "Split", method: null, Icon: Split },
+];
+const EMPTY_SPLIT = { cash: "", bank: "", upi: "", rbl: "" };
+
+const enterFieldsIn = (root) =>
+  root ? Array.from(root.querySelectorAll("input, select, button[data-enter-target]")).filter(isEnterField) : [];
+
+const focusField = (el) => {
+  if (!el) return;
+  el.focus({ preventScroll: true });
+  el.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  if (el.tagName === "INPUT" && el.type !== "date" && typeof el.select === "function") {
+    try { el.select(); } catch { /* some input types can't be selected */ }
+  }
+};
+
+const cssEscape = (value) =>
+  (typeof window !== "undefined" && window.CSS?.escape) ? window.CSS.escape(String(value)) : String(value).replace(/["\\]/g, "\\$&");
 
 // Improved TaxDropdown Component with better styling
 const TaxDropdown = ({ rowId, value, onChange, taxOptions, nonTaxableOptions, onNewTax, ...props }) => {
@@ -812,6 +1015,215 @@ const SalesInvoiceCreate = () => {
   });
   const [lineItems, setLineItems] = useState([blankLineItem()]);
   const [selectedItems, setSelectedItems] = useState(new Set());
+
+  // ── Keyboard entry: the cursor follows the row being worked on ──
+  // `entryRef` wraps the invoice form (both columns). Enter moves to the next
+  // field inside it; in the items table it follows ROW_NEXT row by row.
+  const entryRef = useRef(null);
+  const itemsTableRef = useRef(null);
+  const [activeRowId, setActiveRowId] = useState(null);
+  // Focus requests run after React has drawn the rows they point at
+  const [pendingFocus, setPendingFocus] = useState(null);
+
+  const focusRowField = useCallback((rowId, field) => {
+    setActiveRowId(rowId);
+    setPendingFocus({ rowId, field, nonce: Math.random() });
+  }, []);
+
+  // First Enter-able field that comes after `node` on the page
+  const firstFieldAfter = (node) => {
+    if (!node) return null;
+    return enterFieldsIn(entryRef.current).find(
+      (el) => !node.contains(el) && (node.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING)
+    ) || null;
+  };
+
+  // Pending focus is one of: { rowId, field } | { selector } | { after: selector }
+  useEffect(() => {
+    if (!pendingFocus) return;
+    const root = entryRef.current;
+    let el = null;
+    if (pendingFocus.rowId) {
+      el = root?.querySelector(
+        `[data-row-id="${cssEscape(pendingFocus.rowId)}"][data-row-field="${pendingFocus.field}"]`
+      );
+      if (el && pendingFocus.field === "item") {
+        // Arriving by keyboard: the item list opens when typing starts
+        if (document.activeElement !== el) el.dataset.quietFocus = "1";
+        // Keep the entry row away from the bottom edge so the list opens below it
+        const r = el.getBoundingClientRect();
+        if (r.bottom > window.innerHeight - 280) el.scrollIntoView({ block: "center" });
+      }
+    } else if (pendingFocus.selector) {
+      el = root?.querySelector(pendingFocus.selector);
+    } else if (pendingFocus.after) {
+      el = firstFieldAfter(root?.querySelector(pendingFocus.after));
+    }
+    focusField(el);
+    setPendingFocus(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingFocus]);
+
+  // Last Enter-able field that comes before `node` on the page
+  const lastFieldBefore = (node) => {
+    if (!node) return null;
+    const before = enterFieldsIn(entryRef.current).filter(
+      (el) => !node.contains(el) && (node.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_PRECEDING)
+    );
+    return before[before.length - 1] || null;
+  };
+
+  // Focus a field found by DOM order; table cells go through focusRowField
+  const focusAnyField = (el) => {
+    if (!el) return;
+    if (el.dataset.rowId) focusRowField(el.dataset.rowId, el.dataset.rowField);
+    else focusField(el);
+  };
+
+  // Going back into the items table lands on the last row's last main cell
+  const focusLastRow = () => {
+    const last = lineItems[lineItems.length - 1];
+    if (last) focusRowField(last.id, lineHasItem(last) ? "discount" : "item");
+  };
+
+  // Shift+Enter inside an item row
+  const moveBackFromRowField = (rowId, field) => {
+    const idx = lineItems.findIndex((li) => li.id === rowId);
+    if (idx < 0) return;
+    const prevField = ROW_PREV[field];
+    if (prevField) {
+      focusRowField(rowId, prevField);
+    } else if (idx > 0) {
+      const prevRow = lineItems[idx - 1];
+      focusRowField(prevRow.id, lineHasItem(prevRow) ? "discount" : "item");
+    } else {
+      setActiveRowId(null);
+      focusAnyField(lastFieldBefore(itemsTableRef.current));
+    }
+  };
+
+  // Shift+Enter from a field outside the table
+  const moveBackFrom = (el) => {
+    const prev = lastFieldBefore(el);
+    if (!prev) return;
+    if (itemsTableRef.current?.contains(prev)) focusLastRow();
+    else focusAnyField(prev);
+  };
+
+  // Done with items: go to the bill discount, then payment, then Save
+  const focusAfterItemsTable = () => {
+    const next = firstFieldAfter(itemsTableRef.current);
+    if (next) {
+      setActiveRowId(null);
+      focusField(next);
+    }
+  };
+
+  const moveFromRowField = (rowId, field) => {
+    const idx = lineItems.findIndex((li) => li.id === rowId);
+    if (idx < 0) return;
+    const row = lineItems[idx];
+
+    // Enter on an empty item cell = done adding items
+    if (field === "item" && !lineHasItem(row)) {
+      focusAfterItemsTable();
+      return;
+    }
+
+    const nextField = ROW_NEXT[field];
+    if (nextField) {
+      focusRowField(rowId, nextField);
+      return;
+    }
+
+    // Last field of the row: next row, or open a fresh row after the last item
+    const nextRow = lineItems[idx + 1];
+    if (nextRow) {
+      focusRowField(nextRow.id, "item");
+    } else if (lineHasItem(row)) {
+      const fresh = blankLineItem();
+      setLineItems((prev) => [...prev, fresh]);
+      focusRowField(fresh.id, "item");
+    } else {
+      focusRowField(rowId, "item");
+    }
+  };
+
+  // Enter = next field, Shift+Enter = previous field
+  const handleEntryKeyDown = (e) => {
+    if (e.key !== "Enter" || e.defaultPrevented) return;
+    if (e.ctrlKey || e.altKey || e.metaKey || e.nativeEvent.isComposing) return;
+    const back = e.shiftKey;
+    const target = e.target;
+    const root = entryRef.current;
+    // Ignore dropdown lists rendered outside the form (they handle Enter themselves)
+    if (!root || !(target instanceof HTMLElement) || !root.contains(target)) return;
+    if (target.tagName !== "INPUT" && target.tagName !== "SELECT") return;
+    if (target.tagName === "INPUT" && SKIP_INPUT_TYPES.has(target.type)) return;
+
+    if (target.dataset.rowField) {
+      e.preventDefault();
+      if (back) moveBackFromRowField(target.dataset.rowId, target.dataset.rowField);
+      else moveFromRowField(target.dataset.rowId, target.dataset.rowField);
+      return;
+    }
+
+    // Fields with their own pop-up (e.g. Sales Person) count from their main input
+    const anchor = target.closest("[data-enter-group]")?.querySelector("[data-enter-anchor]") || target;
+    if (back) {
+      e.preventDefault();
+      moveBackFrom(anchor);
+      return;
+    }
+    const fields = enterFieldsIn(root);
+    const at = fields.indexOf(anchor);
+    if (at < 0) return;
+    e.preventDefault();
+    focusAnyField(fields[at + 1]);
+  };
+
+  // A barcode scanner "types" a whole code in a few milliseconds. Now that the
+  // cursor sits in Quantity after an item is picked, a second scan could land
+  // there (or in Rate / Discount) and become a huge number. A burst of 4+ digits
+  // that fast is undone and ignored; people don't type that quickly.
+  const scanBurstRef = useRef({ at: 0, target: "", before: null, fastKeys: 0, blocked: false });
+
+  const guardScanBurst = (e, item, key) => {
+    const g = scanBurstRef.current;
+    const now = Date.now();
+    const target = `${item.id}:${key}`;
+    if (/^\d$/.test(e.key)) {
+      const fast = g.target === target && now - g.at < 40;
+      if (!fast) {
+        g.before = item[key];
+        g.fastKeys = 0;
+        g.blocked = false;
+      } else if (++g.fastKeys >= 3) {
+        e.preventDefault();
+        if (!g.blocked) {
+          g.blocked = true;
+          handleLineItemChange(item.id, key, g.before);
+        }
+      }
+      g.at = now;
+      g.target = target;
+      return;
+    }
+    if (e.key === "Enter" && g.blocked && g.target === target && now - g.at < 150) {
+      // the scanner's own Enter at the end of the code: stay here
+      e.preventDefault();
+      g.blocked = false;
+      showStockAlert("A barcode was scanned into this box and ignored. Press Enter to get to a new row, then scan.", "warning");
+    }
+  };
+
+  const handleEntryFocus = (e) => {
+    // Clear the row highlight once the cursor is back in a non-table field
+    const root = entryRef.current;
+    if (root?.contains(e.target) && !e.target.closest?.("[data-line-row]")) {
+      setActiveRowId(null);
+    }
+  };
   const [tdsEnabled, setTdsEnabled] = useState(true);
   const [tax, setTax] = useState("");
   const [discount, setDiscount] = useState({ value: "0", type: "₹" });
@@ -918,10 +1330,10 @@ const SalesInvoiceCreate = () => {
 
   // Calculate GST for a single line item (similar to Bills.jsx)
   const calculateGSTLineItem = (item, discountConfig, allTaxOptions) => {
-    const quantity = parseFloat(item.quantity) || 0;
-    const rate = parseFloat(item.rate) || 0;
-    // Calculate total amount (inclusive of tax) using round2 to avoid floating-point errors
-    const roundedTotalAmount = round2(quantity * rate);
+    // Line amount (inclusive of tax) = qty × rate minus this item's own discount.
+    // GST is then worked out on what the customer actually pays for the line.
+    const lineDiscount = lineDiscountOf(item);
+    const roundedTotalAmount = round2(lineGross(item) - lineDiscount);
 
     const extractTaxRate = (taxRateValue) => {
       if (!taxRateValue) return null;
@@ -998,9 +1410,8 @@ const SalesInvoiceCreate = () => {
       lineTaxTotal = round2(roundedTotalAmount - baseAmount);
     }
 
-    // Apply discount if configured - REMOVED from line item level
-    // Discount is applied at the total level in calculateTotals() to avoid double-discounting
-    // discountedAmount stays equal to roundedTotalAmount here
+    // The invoice-level discount is applied on the total in calculateTotals();
+    // only the item's own discount is taken off here.
 
     // Calculate individual tax amounts (CGST/SGST/IGST) from the total tax
     let cgstAmount = 0;
@@ -1020,6 +1431,7 @@ const SalesInvoiceCreate = () => {
     const lineTotal = discountedAmount;
 
     return {
+      discountAmount: lineDiscount,
       baseAmount: baseAmount.toFixed(2),
       discountedAmount: discountedAmount.toFixed(2),
       cgstAmount: cgstAmount.toFixed(2),
@@ -1071,10 +1483,12 @@ const SalesInvoiceCreate = () => {
     let subTotal = 0;
     let baseAmount = 0;
     let totalTaxAmount = 0;
+    let itemDiscountTotal = 0;
     
     recalculatedItems.forEach(item => {
-      // lineTotal is the original amount (qty × rate), which is already correct
+      // lineTotal is qty × rate less the item's own discount
       subTotal += round2(item.lineTotal || 0);
+      itemDiscountTotal += round2(item.discountAmount || 0);
       baseAmount += round2(item.baseAmount || 0);
       totalTaxAmount += round2(item.lineTaxTotal || 0);
     });
@@ -1172,6 +1586,7 @@ const SalesInvoiceCreate = () => {
 
     return {
       subTotal: subTotal.toFixed(2),
+      itemDiscountTotal: round2(itemDiscountTotal).toFixed(2),
       discountAmount: discountAmount.toFixed(2),
       taxBreakdown,
       totalTax: totalTax,
@@ -1183,6 +1598,84 @@ const SalesInvoiceCreate = () => {
   };
 
   const totals = calculateTotals();
+
+  // ── Bill panel ──
+  const billStats = (() => {
+    const filled = lineItems.filter(lineHasItem);
+    return {
+      lines: filled.length,
+      qty: round2(filled.reduce((sum, li) => sum + (parseFloat(li.quantity) || 0), 0)),
+      gross: round2(filled.reduce((sum, li) => sum + lineGross(li), 0)),
+    };
+  })();
+
+  const payButtonRefs = useRef([]);
+  const selectedPayId = isSplitPayment
+    ? "split"
+    : (PAY_OPTIONS.find((o) => o.method && paymentMethod.includes(o.method))?.id || null);
+  // Only one payment button is in the Enter/Tab order: the chosen one (or Cash)
+  const payFocusIndex = Math.max(0, PAY_OPTIONS.findIndex((o) => o.id === selectedPayId));
+
+  const choosePayment = (id) => {
+    if (id === "split") {
+      if (!isSplitPayment) {
+        setIsSplitPayment(true);
+        setPaymentMethod([]);
+      }
+      return;
+    }
+    const opt = PAY_OPTIONS.find((o) => o.id === id);
+    setPaymentMethod([opt.method]);
+    setIsSplitPayment(false);
+  };
+
+  const handlePayClick = (id) => {
+    // Clicking Split again turns it off, as before
+    if (id === "split" && isSplitPayment) {
+      setIsSplitPayment(false);
+      setPaymentMethod([]);
+      setSplitPaymentAmounts(EMPTY_SPLIT);
+      return;
+    }
+    choosePayment(id);
+  };
+
+  // Arrows choose (←/→ across, ↑/↓ between rows), Enter confirms and moves on
+  const handlePayKeyDown = (e, index) => {
+    const moves = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -2, ArrowDown: 2 };
+    if (moves[e.key] !== undefined) {
+      e.preventDefault();
+      const next = (index + moves[e.key] + PAY_OPTIONS.length) % PAY_OPTIONS.length;
+      choosePayment(PAY_OPTIONS[next].id);
+      payButtonRefs.current[next]?.focus();
+      return;
+    }
+    if (e.key === "Enter" && e.shiftKey) {
+      e.preventDefault();
+      moveBackFrom(e.currentTarget.closest("[data-pay-block]"));
+      return;
+    }
+    if (e.key === "Enter") {
+      e.preventDefault();
+      const id = PAY_OPTIONS[index].id;
+      choosePayment(id);
+      setPendingFocus(
+        id === "split"
+          ? { selector: '[data-split-field="cash"]', nonce: Math.random() }
+          : { after: "[data-pay-block]", nonce: Math.random() }
+      );
+    }
+  };
+
+  const switchKeysFor = (setType) => (e) => {
+    if (e.key === "%") {
+      e.preventDefault();
+      setType("%");
+    } else if (e.key === "₹" || e.key === "r" || e.key === "R") {
+      e.preventDefault();
+      setType("₹");
+    }
+  };
 
   const API_URL = baseUrl?.baseUrl?.replace(/\/$/, "") || "http://localhost:7000";
 
@@ -1529,6 +2022,7 @@ const SalesInvoiceCreate = () => {
     });
 
     setLineItems(prev => [...prev, ...newLineItems]);
+    if (newLineItems.length > 0) focusRowField(newLineItems[newLineItems.length - 1].id, "quantity");
     setShowBulkModal(false);
     setBulkSearchTerm("");
     setBulkResults([]);
@@ -1555,9 +2049,18 @@ const SalesInvoiceCreate = () => {
     }
 
 
+    // Empty rows (e.g. the fresh row Enter opens after the last item) are not saved
+    const filledItems = (lineItems || []).filter(lineHasItem);
+
     // Validate that at least one item is added
-    if (!lineItems || lineItems.length === 0) {
+    if (filledItems.length === 0) {
       showStockAlert("Please add at least one item to the invoice", 'error');
+      return;
+    }
+
+    const badDiscount = filledItems.find((li) => lineDiscountError(li));
+    if (badDiscount) {
+      showStockAlert(`${badDiscount.item || "Item"}: ${lineDiscountError(badDiscount)}`, 'error');
       return;
     }
 
@@ -1610,7 +2113,7 @@ const SalesInvoiceCreate = () => {
     }
 
     // Validate that all line items have required data
-    const invalidItems = lineItems.filter(item => !item.item || !item.quantity || parseFloat(item.quantity) <= 0);
+    const invalidItems = filledItems.filter(item => !item.item || !item.quantity || parseFloat(item.quantity) <= 0);
     if (invalidItems.length > 0) {
       showStockAlert("Please ensure all items have valid names and quantities greater than 0", 'error');
       return;
@@ -1624,7 +2127,7 @@ const SalesInvoiceCreate = () => {
 
     // Validate stock for each line item
     const stockValidationErrors = [];
-    for (const item of lineItems) {
+    for (const item of filledItems) {
       if (!item.item || !item.quantity) continue;
       
       const itemData = item.itemData;
@@ -1709,7 +2212,7 @@ const SalesInvoiceCreate = () => {
         paymentMethod: Array.isArray(paymentMethod) ? paymentMethod.join(", ") : paymentMethod, // Convert array to comma-separated string for backend
         isSplitPayment,
         splitPaymentAmounts: isSplitPayment ? splitPaymentAmounts : null,
-        lineItems: lineItems.map(item => ({
+        lineItems: filledItems.map(item => ({
           item: typeof item.item === 'string' ? item.item : (item.item?.itemName || item.itemData?.itemName || item.itemDetails || ""),
           itemData: item.itemData ? {
             ...item.itemData,
@@ -1726,6 +2229,10 @@ const SalesInvoiceCreate = () => {
           rate: parseFloat(item.rate) || 0,
           tax: item.tax || "",
           amount: parseFloat(item.amount) || 0,
+          discountValue: parseFloat(item.discountValue) || 0,
+          discountType: item.discountType === "₹" ? "₹" : "%",
+          discountAmount: lineDiscountOf(item),
+          lineTotal: round2(lineGross(item) - lineDiscountOf(item)),
         })),
         customerNotes,
         termsAndConditions: "", // Removed field, keeping for backward compatibility
@@ -1885,6 +2392,10 @@ ${invoiceData.lineItems?.map((item, index) => {
   const itemName = (item.item || 'Item').length > 25 ? 
     (item.item || 'Item').substring(0, 25) + '...' : 
     (item.item || 'Item');
+  if (parseFloat(item.discountAmount) > 0) {
+    return `${String(index + 1).padStart(2, '0')}. ${itemName}
+    Qty: ${item.quantity || 0} × ${formatCurrency(item.rate)} − ${formatCurrency(item.discountAmount)} discount = ${formatCurrency(item.lineTotal)}`;
+  }
   return `${String(index + 1).padStart(2, '0')}. ${itemName}
     Qty: ${item.quantity || 0} × ${formatCurrency(item.rate)} = ${formatCurrency(item.amount)}`;
 }).join('\n\n') || 'No items'}
@@ -2015,7 +2526,18 @@ Customer Service Available`;
           
           // Set line items
           if (invoiceData.lineItems && invoiceData.lineItems.length > 0) {
-            setLineItems(invoiceData.lineItems);
+            // Saved rows come back without our row id; without one every row
+            // shares `undefined` and editing one row would change all of them.
+            setLineItems(invoiceData.lineItems.map((li) => {
+              const fresh = blankLineItem();
+              return {
+                ...fresh,
+                ...li,
+                id: li.id || li._id || fresh.id,
+                discountValue: parseFloat(li.discountValue) > 0 ? String(li.discountValue) : "",
+                discountType: li.discountType === "₹" ? "₹" : "%",
+              };
+            }));
           }
           
           // Set discount
@@ -2563,7 +3085,9 @@ Customer Service Available`;
   }, [discount.value, discount.type, applyDiscountAfterTax]);
 
   const addLineItem = () => {
-    setLineItems((prev) => [...prev, blankLineItem()]);
+    const fresh = blankLineItem();
+    setLineItems((prev) => [...prev, fresh]);
+    focusRowField(fresh.id, "item");
   };
   
   // Bulk Add Items functions
@@ -2924,6 +3448,7 @@ Customer Service Available`;
       });
       return [...filtered, ...newLineItems];
     });
+    if (newLineItems.length > 0) focusRowField(newLineItems[newLineItems.length - 1].id, "quantity");
 
     // Auto-set sub category from bulk added items
     const categories = [...new Set(bulkScannedItems.map(s => {
@@ -3075,7 +3600,13 @@ Customer Service Available`;
         </div>
 
         {/* ── Body: Left Main Card + Right Sidebar (Equal Height with items-stretch) ── */}
-        <div className="flex flex-1 min-h-0 px-6 pb-6 gap-4 items-stretch">
+        {/* Enter moves to the next field anywhere in here (see handleEntryKeyDown) */}
+        <div
+          ref={entryRef}
+          onKeyDown={handleEntryKeyDown}
+          onFocusCapture={handleEntryFocus}
+          className="flex flex-1 min-h-0 px-6 pb-6 gap-4 items-stretch"
+        >
           {/* ── LEFT / MAIN COLUMN ── */}
           <div className="flex-1 min-w-0 flex flex-col">
             <div className="rounded-2xl border border-[#E5E5E5] bg-white p-6 shadow-xs w-full flex-1 flex flex-col justify-between">
@@ -3228,14 +3759,16 @@ Customer Service Available`;
                 </div>
 
                 {/* ITEMS TABLE */}
+                {/* Enter walks Item → Qty → Rate → Discount → next row (see ROW_NEXT) */}
                 <div className="mt-7">
-                  <div className="overflow-x-auto rounded-lg border border-[#E5E5E5]">
+                  <div ref={itemsTableRef} className="overflow-x-auto rounded-lg border border-[#E5E5E5]">
                     <table className="min-w-full divide-y divide-[#EFEFEF]">
                       <thead className="bg-[#1B1B1B] text-white">
-                        <tr>
+                        <tr className="text-xs font-bold uppercase tracking-wider text-white">
                           <th className="w-10 px-3 py-3 text-center">
                             <input
                               type="checkbox"
+                              tabIndex={-1}
                               className="h-4 w-4 rounded-none border-gray-600 bg-transparent text-[#F46A43] focus:ring-0 cursor-pointer"
                               checked={lineItems.length > 0 && selectedItems.size === lineItems.length}
                               onChange={(e) => {
@@ -3247,152 +3780,231 @@ Customer Service Available`;
                               }}
                             />
                           </th>
-                          <th className="px-3 py-3 text-left text-xs font-bold uppercase tracking-wider text-white">
-                            ITEM DESCRIPTION
-                          </th>
-                          <th className="w-20 px-2 py-3 text-center text-xs font-bold uppercase tracking-wider text-white">
-                            SIZE
-                          </th>
-                          <th className="w-28 px-2 py-3 text-center text-xs font-bold uppercase tracking-wider text-white">
-                            QUANTITY
-                          </th>
-                          <th className="w-24 px-2 py-3 text-center text-xs font-bold uppercase tracking-wider text-white">
-                            REMARKS
-                          </th>
-                          <th className="w-24 px-2 py-3 text-center text-xs font-bold uppercase tracking-wider text-white">
-                            RATE
-                          </th>
-                          <th className="w-28 px-2 py-3 text-center text-xs font-bold uppercase tracking-wider text-white">
-                            TAX
-                          </th>
-                          <th className="w-24 px-3 py-3 text-center text-xs font-bold uppercase tracking-wider text-white">
-                            AMOUNT
-                          </th>
+                          <th className="w-8 px-1 py-3 text-center">#</th>
+                          <th className="px-3 py-3 text-left">Item</th>
+                          <th className="w-16 px-2 py-3 text-center">Size</th>
+                          <th className="w-28 px-2 py-3 text-center">Qty</th>
+                          <th className="w-24 px-2 py-3 text-center">Rate</th>
+                          <th className="w-28 px-2 py-3 text-center">Discount</th>
+                          <th className="w-28 px-2 py-3 text-center">Tax</th>
+                          <th className="w-28 px-3 py-3 text-right">Amount</th>
+                          <th className="w-28 px-2 py-3 text-center">Remarks</th>
                           <th className="w-10 px-2 py-3"></th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#E5E7EB] bg-white">
-                        {lineItems.map((item) => (
-                          <tr key={item.id} className="hover:bg-[#F9FAFB] transition-colors">
-                            <td className="px-3 py-2 text-center align-middle">
-                              <input
-                                type="checkbox"
-                                checked={selectedItems.has(item.id)}
-                                onChange={(e) => {
-                                  const s = new Set(selectedItems);
-                                  e.target.checked ? s.add(item.id) : s.delete(item.id);
-                                  setSelectedItems(s);
-                                }}
-                                className="h-4 w-4 rounded-none border-[#D1D5DB] text-[#F46A43] focus:ring-[#F46A43] cursor-pointer"
-                              />
-                            </td>
-                            <td className="px-3 py-2 align-middle">
-                              <div className="flex items-center gap-2.5">
-                                <div className="w-9 h-9 rounded-none bg-[#E4E4E7] flex items-center justify-center shrink-0 overflow-hidden">
-                                  {item.itemData?.images && item.itemData.images.length > 0 ? (
-                                    <img
-                                      src={item.itemData.images[0].url || item.itemData.images[0]}
-                                      alt=""
-                                      className="w-full h-full object-cover"
-                                    />
-                                  ) : item.itemData?.image ? (
-                                    <img
-                                      src={item.itemData.image}
-                                      alt=""
-                                      className="w-full h-full object-cover"
-                                    />
-                                  ) : (
-                                    <span className="w-full h-full bg-[#D4D4D8] block" />
-                                  )}
-                                </div>
-                                <div className="flex-1 min-w-[200px]">
-                                  <ItemDropdown
-                                    rowId={item.id}
-                                    value={item.itemData || item.item}
-                                    onChange={(value) => handleLineItemChange(item.id, "item", value)}
-                                    warehouse={warehouse}
-                                    onNewItem={storeAccess.isAdmin ? () => navigate("/shoe-sales/items/new") : undefined}
-                                    isStoreUser={storeAccess.isStoreUser}
-                                  />
-                                </div>
-                              </div>
-                            </td>
-                            <td className="px-2 py-2 text-center align-middle">
-                              <input
-                                value={item.size || ""}
-                                onChange={(e) => handleLineItemChange(item.id, "size", e.target.value)}
-                                placeholder="-"
-                                className="w-full h-9 rounded-none border border-[#E5E7EB] px-2 text-center text-xs text-[#111827] focus:border-[#F46A43] focus:outline-none"
-                              />
-                            </td>
-                            <td className="px-2 py-2 text-center align-middle">
-                              <div className="inline-flex items-center rounded-none border border-[#E5E7EB] bg-white h-9 overflow-hidden">
-                                <button
-                                  type="button"
-                                  onClick={() => handleQuantityChange(item.id, Math.max(0, (parseFloat(item.quantity) || 0) - 1))}
-                                  className="w-7 h-full flex items-center justify-center text-gray-500 hover:bg-gray-50 hover:text-black text-sm font-semibold transition-colors rounded-none"
-                                >
-                                  -
-                                </button>
+                        {lineItems.map((item, rowIndex) => {
+                          const isActiveRow = activeRowId === item.id;
+                          const discountError = lineDiscountError(item);
+                          const lineDiscount = parseFloat(item.discountAmount) || 0;
+                          const lineAmount = parseFloat(item.lineTotal || item.amount || 0);
+                          const rowField = (field) => ({ "data-row-id": item.id, "data-row-field": field });
+                          const cellInput = "w-full h-9 rounded-none border border-[#E5E7EB] bg-white px-2 text-center text-xs text-[#111827] focus:border-[#F46A43] focus:outline-none";
+                          return (
+                            <tr
+                              key={item.id}
+                              data-line-row={item.id}
+                              onFocusCapture={() => setActiveRowId(item.id)}
+                              className={`transition-colors ${isActiveRow ? "bg-[#FFF7F3]" : "hover:bg-[#F9FAFB]"}`}
+                            >
+                              <td className={`px-3 py-2 text-center align-middle ${isActiveRow ? "shadow-[inset_3px_0_0_0_#F46A43]" : ""}`}>
                                 <input
+                                  type="checkbox"
+                                  tabIndex={-1}
+                                  checked={selectedItems.has(item.id)}
+                                  onChange={(e) => {
+                                    const s = new Set(selectedItems);
+                                    e.target.checked ? s.add(item.id) : s.delete(item.id);
+                                    setSelectedItems(s);
+                                  }}
+                                  className="h-4 w-4 rounded-none border-[#D1D5DB] text-[#F46A43] focus:ring-[#F46A43] cursor-pointer"
+                                />
+                              </td>
+                              <td className={`px-1 py-2 text-center align-middle text-xs tabular-nums ${isActiveRow ? "font-bold text-[#F46A43]" : "text-[#9CA3AF]"}`}>
+                                {rowIndex + 1}
+                              </td>
+                              <td className="px-3 py-2 align-middle">
+                                <div className="flex items-center gap-2.5">
+                                  <div className="w-8 h-8 rounded-none bg-[#E4E4E7] flex items-center justify-center shrink-0 overflow-hidden">
+                                    {item.itemData?.images && item.itemData.images.length > 0 ? (
+                                      <img
+                                        src={item.itemData.images[0].url || item.itemData.images[0]}
+                                        alt=""
+                                        className="w-full h-full object-cover"
+                                      />
+                                    ) : item.itemData?.image ? (
+                                      <img
+                                        src={item.itemData.image}
+                                        alt=""
+                                        className="w-full h-full object-cover"
+                                      />
+                                    ) : (
+                                      <span className="w-full h-full bg-[#D4D4D8] block" />
+                                    )}
+                                  </div>
+                                  <div className="flex-1 min-w-[200px]">
+                                    <ItemDropdown
+                                      rowId={item.id}
+                                      value={item.itemData || item.item}
+                                      onChange={(value) => {
+                                        if (value && typeof value === "object") {
+                                          // Same item already billed in another row: add one there
+                                          // and move the cursor to that row (like a scan at a POS)
+                                          const existing = !lineHasItem(item) && lineItems.find(
+                                            (li) => li.id !== item.id && li.itemData?._id && li.itemData._id === value._id
+                                          );
+                                          if (existing) {
+                                            handleQuantityChange(existing.id, (parseFloat(existing.quantity) || 0) + 1);
+                                            focusRowField(existing.id, "quantity");
+                                            return false;
+                                          }
+                                        }
+                                        handleLineItemChange(item.id, "item", value);
+                                        // Picked an item (click, Enter or scan): the cursor follows this row
+                                        if (value && typeof value === "object") focusRowField(item.id, "quantity");
+                                        return true;
+                                      }}
+                                      onEnterNext={() => moveFromRowField(item.id, "item")}
+                                      onEnterPrev={() => moveBackFromRowField(item.id, "item")}
+                                      inputProps={rowField("item")}
+                                      warehouse={warehouse}
+                                      onNewItem={storeAccess.isAdmin ? () => navigate("/shoe-sales/items/new") : undefined}
+                                      isStoreUser={storeAccess.isStoreUser}
+                                    />
+                                  </div>
+                                </div>
+                              </td>
+                              <td className="px-2 py-2 text-center align-middle">
+                                <input
+                                  {...rowField("size")}
+                                  value={item.size || ""}
+                                  onChange={(e) => handleLineItemChange(item.id, "size", e.target.value)}
+                                  placeholder="-"
+                                  className={cellInput}
+                                />
+                              </td>
+                              <td className="px-2 py-2 text-center align-middle">
+                                <div className="inline-flex items-center rounded-none border border-[#E5E7EB] bg-white h-9 overflow-hidden focus-within:border-[#F46A43]">
+                                  <button
+                                    type="button"
+                                    tabIndex={-1}
+                                    onClick={() => handleQuantityChange(item.id, Math.max(0, (parseFloat(item.quantity) || 0) - 1))}
+                                    className="w-7 h-full flex items-center justify-center text-gray-500 hover:bg-gray-50 hover:text-black text-sm font-semibold transition-colors rounded-none"
+                                  >
+                                    -
+                                  </button>
+                                  <input
+                                    {...rowField("quantity")}
+                                    type="number"
+                                    min={0}
+                                    value={item.quantity}
+                                    onChange={(e) => handleQuantityChange(item.id, e.target.value)}
+                                    onKeyDown={(e) => guardScanBurst(e, item, "quantity")}
+                                    className="w-9 h-full text-xs font-semibold text-center text-[#111827] focus:outline-none border-0 p-0 rounded-none"
+                                  />
+                                  <button
+                                    type="button"
+                                    tabIndex={-1}
+                                    onClick={() => handleQuantityChange(item.id, (parseFloat(item.quantity) || 0) + 1)}
+                                    className="w-7 h-full flex items-center justify-center text-gray-500 hover:bg-gray-50 hover:text-black text-sm font-semibold transition-colors rounded-none"
+                                  >
+                                    +
+                                  </button>
+                                </div>
+                              </td>
+                              <td className="px-2 py-2 text-center align-middle">
+                                <input
+                                  {...rowField("rate")}
                                   type="number"
                                   min={0}
-                                  value={item.quantity}
-                                  onChange={(e) => handleQuantityChange(item.id, e.target.value)}
-                                  className="w-8 h-full text-xs font-semibold text-center text-[#111827] focus:outline-none border-0 p-0 rounded-none"
+                                  value={item.rate || ""}
+                                  onChange={(e) => handleRateChange(item.id, e.target.value)}
+                                  onKeyDown={(e) => guardScanBurst(e, item, "rate")}
+                                  placeholder="-"
+                                  className={cellInput}
                                 />
+                              </td>
+                              <td className="px-2 py-2 text-center align-middle">
+                                <div
+                                  className={`flex h-9 items-stretch border bg-white ${
+                                    discountError ? "border-red-400" : "border-[#E5E7EB] focus-within:border-[#F46A43]"
+                                  }`}
+                                  title={discountError || "Type % or R to switch between percent and rupees"}
+                                >
+                                  <input
+                                    {...rowField("discount")}
+                                    type="text"
+                                    inputMode="decimal"
+                                    value={item.discountValue ?? ""}
+                                    onChange={(e) => {
+                                      // digits and one decimal point only
+                                      const [whole, ...rest] = e.target.value.replace(/[^\d.]/g, "").split(".");
+                                      const clean = rest.length ? `${whole}.${rest.join("")}` : whole;
+                                      handleLineItemChange(item.id, "discountValue", clean);
+                                    }}
+                                    onKeyDown={(e) => {
+                                      guardScanBurst(e, item, "discountValue");
+                                      if (e.key === "%") {
+                                        e.preventDefault();
+                                        handleLineItemChange(item.id, "discountType", "%");
+                                      } else if (e.key === "₹" || e.key === "r" || e.key === "R") {
+                                        e.preventDefault();
+                                        handleLineItemChange(item.id, "discountType", "₹");
+                                      }
+                                    }}
+                                    placeholder="0"
+                                    className="w-full min-w-0 px-2 text-center text-xs text-[#111827] focus:outline-none bg-transparent"
+                                  />
+                                  <button
+                                    type="button"
+                                    tabIndex={-1}
+                                    onClick={() => handleLineItemChange(item.id, "discountType", item.discountType === "₹" ? "%" : "₹")}
+                                    className="w-7 shrink-0 border-l border-[#E5E7EB] text-xs font-semibold text-[#F46A43] hover:bg-[#FFF1EC] cursor-pointer"
+                                    title="Switch between % and ₹"
+                                  >
+                                    {item.discountType === "₹" ? "₹" : "%"}
+                                  </button>
+                                </div>
+                              </td>
+                              <td className="px-2 py-2 text-center align-middle">
+                                <TaxDropdown
+                                  rowId={item.id}
+                                  value={item.tax}
+                                  onChange={(v) => handleLineItemChange(item.id, "tax", v)}
+                                  taxOptions={taxOptions}
+                                  nonTaxableOptions={nonTaxableOptions}
+                                  onNewTax={() => setShowNewTaxModal(true)}
+                                />
+                              </td>
+                              <td className="px-3 py-2 text-right align-middle text-xs font-semibold text-[#111827] tabular-nums">
+                                {lineAmount > 0 ? `₹${lineAmount.toFixed(2)}` : "-"}
+                                {lineDiscount > 0 && (
+                                  <span className="block text-[10px] font-medium text-red-500">−₹{lineDiscount.toFixed(2)}</span>
+                                )}
+                              </td>
+                              <td className="px-2 py-2 text-center align-middle">
+                                <input
+                                  {...rowField("remarks")}
+                                  value={item.remarks || ""}
+                                  onChange={(e) => handleLineItemChange(item.id, "remarks", e.target.value)}
+                                  placeholder="-"
+                                  className={cellInput}
+                                />
+                              </td>
+                              <td className="px-2 py-2 text-center align-middle">
                                 <button
                                   type="button"
-                                  onClick={() => handleQuantityChange(item.id, (parseFloat(item.quantity) || 0) + 1)}
-                                  className="w-7 h-full flex items-center justify-center text-gray-500 hover:bg-gray-50 hover:text-black text-sm font-semibold transition-colors rounded-none"
+                                  tabIndex={-1}
+                                  onClick={() => removeLineItem(item.id)}
+                                  className="inline-flex items-center justify-center h-7 w-7 rounded-none text-gray-400 hover:text-red-500 hover:bg-red-50 transition-colors"
+                                  title="Remove item"
                                 >
-                                  +
+                                  <X size={14} />
                                 </button>
-                              </div>
-                            </td>
-                            <td className="px-2 py-2 text-center align-middle">
-                              <input
-                                value={item.remarks || ""}
-                                onChange={(e) => handleLineItemChange(item.id, "remarks", e.target.value)}
-                                placeholder="-"
-                                className="w-full h-9 rounded-none border border-[#E5E7EB] px-2 text-center text-xs text-[#111827] focus:border-[#F46A43] focus:outline-none"
-                              />
-                            </td>
-                            <td className="px-2 py-2 text-center align-middle">
-                              <input
-                                type="number"
-                                min={0}
-                                value={item.rate || ""}
-                                onChange={(e) => handleRateChange(item.id, e.target.value)}
-                                placeholder="-"
-                                className="w-full h-9 rounded-none border border-[#E5E7EB] px-2 text-center text-xs text-[#111827] focus:border-[#F46A43] focus:outline-none"
-                              />
-                            </td>
-                            <td className="px-2 py-2 text-center align-middle">
-                              <TaxDropdown
-                                rowId={item.id}
-                                value={item.tax}
-                                onChange={(v) => handleLineItemChange(item.id, "tax", v)}
-                                taxOptions={taxOptions}
-                                nonTaxableOptions={nonTaxableOptions}
-                                onNewTax={() => setShowNewTaxModal(true)}
-                              />
-                            </td>
-                            <td className="px-3 py-2 text-center align-middle text-xs font-semibold text-[#111827]">
-                              {parseFloat(item.lineTotal || item.amount || 0) > 0 ? `₹${item.lineTotal || item.amount}` : "-"}
-                            </td>
-                            <td className="px-2 py-2 text-center align-middle">
-                              <button
-                                type="button"
-                                onClick={() => removeLineItem(item.id)}
-                                className="inline-flex items-center justify-center h-7 w-7 rounded-none text-gray-400 hover:text-red-500 hover:bg-red-50 transition-colors"
-                                title="Remove item"
-                              >
-                                <X size={14} />
-                              </button>
-                            </td>
-                          </tr>
-                        ))}
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -3430,426 +4042,231 @@ Customer Service Available`;
                         </button>
                       )}
                     </div>
-                    <span className="text-[11px] text-[#6A6A6A]">All price exclude local tax</span>
+                    <span className="text-[11px] text-[#6A6A6A]">Rates include GST</span>
                   </div>
                 </div>
               </div>
             </div>
           </div>
 
-          {/* ── RIGHT SIDEBAR (320px) - Stretches to same height as left card ── */}
-          <div className="w-80 shrink-0 bg-white rounded-2xl border border-[#E5E5E5] shadow-xs p-5 flex flex-col justify-between">
-            {/* TOP SECTION: Payment methods, sub total, discount */}
-            <div className="space-y-5">
-              {/* PAYMENT METHOD */}
-              <div>
-                <p className="mb-3 text-[11px] font-bold uppercase tracking-wider text-[#F2572B]">
-                  PAYMENT METHOD
-                </p>
-                <div className="grid grid-cols-2 gap-2.5">
-                  {/* CASH */}
-                  {(() => {
-                    const isSelected = !isSplitPayment && paymentMethod.includes("Cash");
-                    return (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPaymentMethod(["Cash"]);
-                          setIsSplitPayment(false);
-                        }}
-                        className={`payment-method-btn flex items-center justify-center gap-2.5 px-3 rounded-xl transition-all cursor-pointer ${
-                          isSelected ? "payment-method-selected" : ""
-                        }`}
-                        style={{
-                          border: isSelected ? "2px solid #F46A43" : "1.5px solid #E5E7EB",
-                          backgroundColor: isSelected ? "#F5F3FF" : "#FFFFFF",
-                          borderRadius: "12px",
-                          minHeight: "50px",
-                          color: "#111827",
-                        }}
-                      >
-                        <svg className="w-5 h-5 shrink-0 text-[#111827]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-                          <rect x="2" y="6" width="20" height="12" rx="2" />
-                          <circle cx="12" cy="12" r="2.5" />
-                        </svg>
-                        <span className="text-xs font-bold text-[#111827] tracking-wider">CASH</span>
-                      </button>
-                    );
-                  })()}
-
-                  {/* UPI */}
-                  {(() => {
-                    const isSelected = !isSplitPayment && paymentMethod.includes("UPI");
-                    return (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPaymentMethod(["UPI"]);
-                          setIsSplitPayment(false);
-                        }}
-                        className={`payment-method-btn flex items-center justify-center gap-2.5 px-3 rounded-xl transition-all cursor-pointer ${
-                          isSelected ? "payment-method-selected" : ""
-                        }`}
-                        style={{
-                          border: isSelected ? "2px solid #F46A43" : "1.5px solid #E5E7EB",
-                          backgroundColor: isSelected ? "#F5F3FF" : "#FFFFFF",
-                          borderRadius: "12px",
-                          minHeight: "50px",
-                          color: "#111827",
-                        }}
-                      >
-                        <div className="flex flex-col items-center justify-center leading-none">
-                          <div className="flex items-center gap-0.5">
-                            <span className="text-sm font-black italic tracking-tighter text-[#111827]">UPI</span>
-                            <svg className="w-3.5 h-3 text-[#111827]" viewBox="0 0 24 16" fill="currentColor">
-                              <path d="M0 0 L10 8 L0 16 Z" />
-                              <path d="M11 0 L21 8 L11 16 Z" />
-                            </svg>
-                          </div>
-                          <span className="text-[5.5px] font-bold tracking-tighter text-[#6B7280] uppercase mt-0.5">
-                            UNIFIED PAYMENTS INTERFACE
-                          </span>
-                        </div>
-                      </button>
-                    );
-                  })()}
-
-                  {/* CARD/ BANK */}
-                  {(() => {
-                    const isSelected = !isSplitPayment && paymentMethod.includes("Card / Bank");
-                    return (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setPaymentMethod(["Card / Bank"]);
-                          setIsSplitPayment(false);
-                        }}
-                        className={`payment-method-btn flex items-center justify-center gap-2.5 px-3 rounded-xl transition-all cursor-pointer ${
-                          isSelected ? "payment-method-selected" : ""
-                        }`}
-                        style={{
-                          border: isSelected ? "2px solid #F46A43" : "1.5px solid #E5E7EB",
-                          backgroundColor: isSelected ? "#F5F3FF" : "#FFFFFF",
-                          borderRadius: "12px",
-                          minHeight: "50px",
-                          color: "#111827",
-                        }}
-                      >
-                        <svg className="w-5 h-5 shrink-0 text-[#111827]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-                          <path d="M3 21h18M3 10h18M5 10v11M19 10v11M9 10v11M14 10v11M2 10l10-7 10 7" />
-                        </svg>
-                        <span className="text-xs font-bold text-[#111827] tracking-wider">CARD/ BANK</span>
-                      </button>
-                    );
-                  })()}
-
-                  {/* SPLIT */}
-                  {(() => {
-                    const isSelected = isSplitPayment;
-                    return (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setIsSplitPayment(!isSplitPayment);
-                          setPaymentMethod([]);
-                          if (isSplitPayment) setSplitPaymentAmounts({ cash: "", bank: "", upi: "", rbl: "" });
-                        }}
-                        className={`payment-method-btn flex items-center justify-center gap-2.5 px-3 rounded-xl transition-all cursor-pointer ${
-                          isSelected ? "payment-method-selected" : ""
-                        }`}
-                        style={{
-                          border: isSelected ? "2px solid #F46A43" : "1.5px solid #E5E7EB",
-                          backgroundColor: isSelected ? "#F5F3FF" : "#FFFFFF",
-                          borderRadius: "12px",
-                          minHeight: "50px",
-                          color: "#111827",
-                        }}
-                      >
-                        <svg className="w-4 h-4 shrink-0 text-[#111827]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2">
-                          <path d="M12 3v18M7 8l-4 4 4 4M17 8l4 4-4 4" />
-                        </svg>
-                        <span className="text-xs font-bold text-[#111827] tracking-wider">SPLIT</span>
-                      </button>
-                    );
-                  })()}
+          {/* ── RIGHT SIDEBAR: bill summary → bill discount → total → payment → save ── */}
+          {/* Enter goes down this panel in that order; arrows pick the payment mode */}
+          <div className="w-80 shrink-0 bg-white rounded-2xl border border-[#E5E5E5] shadow-xs p-5 flex flex-col gap-5">
+            {/* BILL SUMMARY */}
+            <div>
+              <p className="mb-3 text-[11px] font-bold uppercase tracking-wider text-[#F2572B]">
+                Bill summary
+              </p>
+              <div className="space-y-1.5 text-[13px]">
+                <div className="flex items-center justify-between text-[#6B7280]">
+                  <span>
+                    {billStats.lines} {billStats.lines === 1 ? "item" : "items"} · Qty {billStats.qty}
+                  </span>
+                  <span className="tabular-nums">₹ {billStats.gross.toFixed(2)}</span>
                 </div>
-
-                {/* Split inputs with Live Total Validation */}
-                {isSplitPayment && (() => {
-                  const cashVal = parseFloat(splitPaymentAmounts.cash) || 0;
-                  const cardVal = parseFloat(splitPaymentAmounts.bank) || 0;
-                  const upiVal = parseFloat(splitPaymentAmounts.upi) || 0;
-                  const rblVal = parseFloat(splitPaymentAmounts.rbl) || 0;
-                  const currentSplitTotal = round2(cashVal + cardVal + upiVal + rblVal);
-                  const targetInvoiceTotal = round2(Math.abs(parseFloat(totals.finalTotal) || 0));
-                  const diff = round2(targetInvoiceTotal - currentSplitTotal);
-                  const isMatched = Math.abs(diff) <= 0.01 && currentSplitTotal > 0 && targetInvoiceTotal > 0;
-                  const isOver = diff < -0.01;
-                  const isUnder = diff > 0.01;
-
-                  return (
-                    <div className="pt-3 space-y-2.5">
-                      <div className="grid grid-cols-3 gap-2">
-                        {/* Cash Field */}
-                        <div>
-                          <div className="flex items-center justify-between mb-1">
-                            <label className="text-xs font-semibold text-[#F46A43]">Cash</label>
-                            {isUnder && diff > 0 && (
-                              <button
-                                type="button"
-                                onClick={() => setSplitPaymentAmounts(p => ({
-                                  ...p,
-                                  cash: (round2((parseFloat(p.cash) || 0) + diff)).toFixed(2)
-                                }))}
-                                className="text-[10px] text-[#F46A43] hover:underline font-medium cursor-pointer"
-                                title="Fill remaining balance into Cash"
-                              >
-                                +Fill
-                              </button>
-                            )}
-                          </div>
-                          <input
-                            type="number"
-                            min="0"
-                            step="any"
-                            value={splitPaymentAmounts.cash}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              if (val === "" || parseFloat(val) >= 0) {
-                                setSplitPaymentAmounts((p) => ({ ...p, cash: val }));
-                              }
-                            }}
-                            placeholder="0.00"
-                            className={`w-full min-w-0 h-9 rounded-md border px-2 text-xs text-center text-[#111827] focus:outline-none transition-colors ${
-                              isOver ? "border-red-400 bg-red-50/40 focus:border-red-500" :
-                              isMatched ? "border-green-400 bg-green-50/40 focus:border-green-500" :
-                              "border-[#E5E7EB] focus:border-[#F46A43]"
-                            }`}
-                          />
-                        </div>
-
-                        {/* Card Field */}
-                        <div>
-                          <div className="flex items-center justify-between mb-1">
-                            <label className="text-xs font-semibold text-[#F46A43]">Card</label>
-                            {isUnder && diff > 0 && (
-                              <button
-                                type="button"
-                                onClick={() => setSplitPaymentAmounts(p => ({
-                                  ...p,
-                                  bank: (round2((parseFloat(p.bank) || 0) + diff)).toFixed(2)
-                                }))}
-                                className="text-[10px] text-[#F46A43] hover:underline font-medium cursor-pointer"
-                                title="Fill remaining balance into Card"
-                              >
-                                +Fill
-                              </button>
-                            )}
-                          </div>
-                          <input
-                            type="number"
-                            min="0"
-                            step="any"
-                            value={splitPaymentAmounts.bank}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              if (val === "" || parseFloat(val) >= 0) {
-                                setSplitPaymentAmounts((p) => ({ ...p, bank: val }));
-                              }
-                            }}
-                            placeholder="0.00"
-                            className={`w-full min-w-0 h-9 rounded-md border px-2 text-xs text-center text-[#111827] focus:outline-none transition-colors ${
-                              isOver ? "border-red-400 bg-red-50/40 focus:border-red-500" :
-                              isMatched ? "border-green-400 bg-green-50/40 focus:border-green-500" :
-                              "border-[#E5E7EB] focus:border-[#F46A43]"
-                            }`}
-                          />
-                        </div>
-
-                        {/* UPI Field */}
-                        <div>
-                          <div className="flex items-center justify-between mb-1">
-                            <label className="text-xs font-semibold text-[#F46A43]">UPI</label>
-                            {isUnder && diff > 0 && (
-                              <button
-                                type="button"
-                                onClick={() => setSplitPaymentAmounts(p => ({
-                                  ...p,
-                                  upi: (round2((parseFloat(p.upi) || 0) + diff)).toFixed(2)
-                                }))}
-                                className="text-[10px] text-[#F46A43] hover:underline font-medium cursor-pointer"
-                                title="Fill remaining balance into UPI"
-                              >
-                                +Fill
-                              </button>
-                            )}
-                          </div>
-                          <input
-                            type="number"
-                            min="0"
-                            step="any"
-                            value={splitPaymentAmounts.upi}
-                            onChange={(e) => {
-                              const val = e.target.value;
-                              if (val === "" || parseFloat(val) >= 0) {
-                                setSplitPaymentAmounts((p) => ({ ...p, upi: val }));
-                              }
-                            }}
-                            placeholder="0.00"
-                            className={`w-full min-w-0 h-9 rounded-md border px-2 text-xs text-center text-[#111827] focus:outline-none transition-colors ${
-                              isOver ? "border-red-400 bg-red-50/40 focus:border-red-500" :
-                              isMatched ? "border-green-400 bg-green-50/40 focus:border-green-500" :
-                              "border-[#E5E7EB] focus:border-[#F46A43]"
-                            }`}
-                          />
-                        </div>
-                      </div>
-
-                      {/* Live Validation & Status Banner */}
-                      <div className={`p-2.5 rounded-lg border text-xs transition-all ${
-                        isMatched
-                          ? "bg-green-50 border-green-200 text-green-800"
-                          : isOver
-                          ? "bg-red-50 border-red-200 text-red-800"
-                          : currentSplitTotal > 0
-                          ? "bg-amber-50 border-amber-200 text-amber-800"
-                          : "bg-gray-50 border-gray-200 text-gray-600"
-                      }`}>
-                        <div className="flex items-center justify-between font-semibold">
-                          <span>Split Total: ₹ {currentSplitTotal.toFixed(2)}</span>
-                          <span>Invoice Total: ₹ {targetInvoiceTotal.toFixed(2)}</span>
-                        </div>
-
-                        <div className="mt-1 pt-1 border-t border-current/15 flex items-center justify-between">
-                          {isMatched ? (
-                            <span className="flex items-center gap-1 font-medium text-green-700">
-                              <span>✓</span> Split payment matches invoice total exactly
-                            </span>
-                          ) : isOver ? (
-                            <span className="flex items-center gap-1 font-medium text-red-700">
-                              <span>⚠️</span> Exceeds total by ₹ {Math.abs(diff).toFixed(2)}
-                            </span>
-                          ) : currentSplitTotal > 0 ? (
-                            <span className="flex items-center gap-1 font-medium text-amber-700">
-                              <span>⏳</span> Remaining: ₹ {diff.toFixed(2)}
-                            </span>
-                          ) : (
-                            <span className="text-gray-500 font-normal">
-                              Enter amounts across payment modes to match ₹ {targetInvoiceTotal.toFixed(2)}
-                            </span>
-                          )}
-
-                          {currentSplitTotal > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => setSplitPaymentAmounts({ cash: "", bank: "", upi: "", rbl: "" })}
-                              className="text-[10px] text-gray-500 hover:text-gray-800 underline ml-2 cursor-pointer"
-                            >
-                              Reset
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  );
-                })()}
-              </div>
-
-              {/* Sub Total */}
-              <div className="flex items-center justify-between pt-1">
-                <div>
-                  <div className="text-sm font-semibold text-[#111827]">Sub Total</div>
-                  <div className="text-xs text-[#9CA3AF]">(Tax inclusive)</div>
-                </div>
-                <span className="text-sm font-semibold text-[#111827]">₹ {totals.subTotal}</span>
-              </div>
-
-              {/* Tax Breakdown */}
-              {totals.taxBreakdown.length > 0 && (
-                <div className="space-y-1 bg-[#F9FAFB] p-2.5 rounded-none border border-[#E5E7EB]/50">
-                  {totals.taxBreakdown.map((tax, idx) => {
-                    if (tax.type === 'GST') {
-                      const half = tax.amount / 2;
-                      const halfPct = tax.rate / 2;
-                      return (
-                        <div key={idx} className="space-y-0.5">
-                          <div className="flex justify-between text-[11px] text-[#6B7280]">
-                            <span>CGST {halfPct}%</span>
-                            <span>₹{half.toFixed(2)}</span>
-                          </div>
-                          <div className="flex justify-between text-[11px] text-[#6B7280]">
-                            <span>SGST {halfPct}%</span>
-                            <span>₹{half.toFixed(2)}</span>
-                          </div>
-                        </div>
-                      );
-                    }
-                    return (
-                      <div key={idx} className="flex justify-between text-[11px] text-[#6B7280]">
-                        <span>IGST {tax.rate}%</span>
-                        <span>₹{tax.amount.toFixed(2)}</span>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-
-              {/* DISCOUNT */}
-              <div className="rounded-xl bg-[#F3F4F6]/80 p-3.5 border border-[#E5E5E5]">
-                <p className="text-[11px] font-bold uppercase tracking-wider text-[#F2572B] mb-2">
-                  DISCOUNT
-                </p>
-                <div className="flex items-center gap-1.5 w-full">
-                  <input
-                    type="number"
-                    value={discount.value}
-                    onChange={(e) => setDiscount((prev) => ({ ...prev, value: e.target.value }))}
-                    placeholder="Enter discount"
-                    className="rf-input flex-1 min-w-0"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setDiscount((prev) => ({ ...prev, type: "₹" }))}
-                    className={`h-[40px] w-10 shrink-0 flex items-center justify-center rounded-[10px] border text-sm font-semibold transition-colors cursor-pointer ${
-                      discount.type === "₹"
-                        ? "border-[#F2572B] bg-[#FEF3EE] text-[#F2572B]"
-                        : "border-[#E5E5E5] bg-white text-[#F2572B] hover:bg-[#F7F7F7]"
-                    }`}
-                  >
-                    ₹
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDiscount((prev) => ({ ...prev, type: "%" }))}
-                    className={`h-[40px] w-10 shrink-0 flex items-center justify-center rounded-[10px] border text-sm font-semibold transition-colors cursor-pointer ${
-                      discount.type === "%"
-                        ? "border-[#F2572B] bg-[#FEF3EE] text-[#F2572B]"
-                        : "border-[#E5E5E5] bg-white text-[#F2572B] hover:bg-[#F7F7F7]"
-                    }`}
-                  >
-                    %
-                  </button>
-                </div>
-                {parseFloat(totals.discountAmount) > 0 && (
-                  <div className="flex justify-end mt-1.5">
-                    <span className="text-xs font-semibold text-red-500">- ₹{totals.discountAmount}</span>
+                {parseFloat(totals.itemDiscountTotal) > 0 && (
+                  <div className="flex items-center justify-between text-red-500">
+                    <span>Item discounts</span>
+                    <span className="tabular-nums">− ₹ {totals.itemDiscountTotal}</span>
                   </div>
                 )}
+                <div className="flex items-center justify-between border-t border-[#F3F4F6] pt-1.5 font-semibold text-[#111827]">
+                  <span>
+                    Sub total <span className="text-[11px] font-normal text-[#9CA3AF]">incl. tax</span>
+                  </span>
+                  <span className="tabular-nums">₹ {totals.subTotal}</span>
+                </div>
+                {totals.taxBreakdown.map((tax, idx) => (
+                  <div key={idx} className="flex items-center justify-between text-[11px] text-[#9CA3AF]">
+                    <span>
+                      {tax.type === "GST" ? `CGST ${tax.rate / 2}% + SGST ${tax.rate / 2}%` : `IGST ${tax.rate}%`}
+                    </span>
+                    <span className="tabular-nums">₹ {tax.amount.toFixed(2)}</span>
+                  </div>
+                ))}
               </div>
             </div>
 
-            {/* BOTTOM SECTION: Total and Save Button pinned to bottom */}
-            <div className="space-y-4 pt-4 border-t border-[#EFEFEF]">
-              {/* Total */}
-              <div className="flex items-center justify-between">
-                <span className="text-[14px] font-semibold text-[#212121]">Total</span>
-                <span className="text-[20px] font-bold text-[#16A34A] tabular-nums">₹ {totals.finalTotal}</span>
+            {/* BILL DISCOUNT (on the whole bill, after item discounts) */}
+            <div>
+              <label className="mb-1.5 block text-[11px] font-bold uppercase tracking-wider text-[#F2572B]">
+                Bill discount
+              </label>
+              <div className="flex h-10 items-stretch overflow-hidden rounded-[10px] border border-[#E5E5E5] bg-white focus-within:border-[#F2572B] focus-within:ring-1 focus-within:ring-[#F2572B]">
+                <input
+                  type="number"
+                  value={discount.value}
+                  onChange={(e) => setDiscount((prev) => ({ ...prev, value: e.target.value }))}
+                  onKeyDown={switchKeysFor((type) => setDiscount((prev) => ({ ...prev, type })))}
+                  placeholder="0"
+                  className="min-w-0 flex-1 bg-transparent px-3.5 text-[13px] font-medium text-[#212121] focus:outline-none"
+                />
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={() => setDiscount((prev) => ({ ...prev, type: prev.type === "%" ? "₹" : "%" }))}
+                  className="w-11 shrink-0 border-l border-[#E5E5E5] text-sm font-semibold text-[#F2572B] hover:bg-[#FEF3EE] cursor-pointer"
+                  title="Switch between ₹ and % (or type % / R)"
+                >
+                  {discount.type === "%" ? "%" : "₹"}
+                </button>
+              </div>
+              {parseFloat(totals.discountAmount) > 0 && (
+                <div className="mt-1 text-right text-xs font-semibold text-red-500">− ₹ {totals.discountAmount}</div>
+              )}
+            </div>
+
+            {/* TOTAL */}
+            <div className="flex items-center justify-between rounded-xl border border-[#DCFCE7] bg-[#F0FDF4] px-4 py-3">
+              <span className="text-sm font-semibold text-[#166534]">Total</span>
+              <span className="text-2xl font-bold tabular-nums text-[#16A34A]">₹ {totals.finalTotal}</span>
+            </div>
+
+            {/* PAYMENT */}
+            <div data-pay-block>
+              <p className="mb-2 text-[11px] font-bold uppercase tracking-wider text-[#F2572B]">
+                Payment
+              </p>
+              <div role="radiogroup" aria-label="Payment method" className="grid grid-cols-2 gap-2">
+                {PAY_OPTIONS.map((opt, i) => {
+                  const active = selectedPayId === opt.id;
+                  const Icon = opt.Icon;
+                  return (
+                    <button
+                      key={opt.id}
+                      ref={(el) => { payButtonRefs.current[i] = el; }}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      data-enter-target
+                      tabIndex={i === payFocusIndex ? 0 : -1}
+                      onClick={() => handlePayClick(opt.id)}
+                      onKeyDown={(e) => handlePayKeyDown(e, i)}
+                      className={`flex h-11 items-center justify-center gap-2 rounded-lg border text-xs font-bold uppercase tracking-wider transition-colors cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[#F46A43]/50 ${
+                        active
+                          ? "border-[#F46A43] bg-[#FFF1EC] text-[#C2410C]"
+                          : "border-[#E5E7EB] bg-white text-[#374151] hover:bg-[#F9FAFB]"
+                      }`}
+                    >
+                      <Icon size={16} className="shrink-0" />
+                      {opt.label}
+                    </button>
+                  );
+                })}
               </div>
 
-              {/* Save Button */}
+              {/* Split amounts: Enter moves Cash → Card → UPI; Enter on an empty last box takes the balance */}
+              {isSplitPayment && (() => {
+                const splitFields = [["cash", "Cash"], ["bank", "Card"], ["upi", "UPI"]];
+                const currentSplitTotal = round2(
+                  (parseFloat(splitPaymentAmounts.cash) || 0) +
+                  (parseFloat(splitPaymentAmounts.bank) || 0) +
+                  (parseFloat(splitPaymentAmounts.upi) || 0) +
+                  (parseFloat(splitPaymentAmounts.rbl) || 0)
+                );
+                const targetInvoiceTotal = round2(Math.abs(parseFloat(totals.finalTotal) || 0));
+                const diff = round2(targetInvoiceTotal - currentSplitTotal);
+                const isMatched = Math.abs(diff) <= 0.01 && currentSplitTotal > 0 && targetInvoiceTotal > 0;
+                const isOver = diff < -0.01;
+                const isUnder = diff > 0.01;
+                const boxTone = isOver
+                  ? "border-red-400 bg-red-50/40 focus:border-red-500"
+                  : isMatched
+                  ? "border-green-400 bg-green-50/40 focus:border-green-500"
+                  : "border-[#E5E7EB] focus:border-[#F46A43]";
+
+                return (
+                  <div className="mt-3 space-y-2">
+                    <div className="grid grid-cols-3 gap-2">
+                      {splitFields.map(([key, label], fi) => {
+                        const isLast = fi === splitFields.length - 1;
+                        return (
+                          <div key={key}>
+                            <div className="mb-1 flex items-center justify-between">
+                              <span className="text-[11px] font-semibold text-[#6B7280]">{label}</span>
+                              {isUnder && (
+                                <button
+                                  type="button"
+                                  tabIndex={-1}
+                                  onClick={() => setSplitPaymentAmounts((p) => ({
+                                    ...p,
+                                    [key]: round2((parseFloat(p[key]) || 0) + diff).toFixed(2),
+                                  }))}
+                                  className="text-[10px] font-medium text-[#F46A43] hover:underline cursor-pointer"
+                                  title={`Put the balance in ${label}`}
+                                >
+                                  +Fill
+                                </button>
+                              )}
+                            </div>
+                            <input
+                              data-split-field={key}
+                              type="number"
+                              min="0"
+                              step="any"
+                              value={splitPaymentAmounts[key]}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                if (val === "" || parseFloat(val) >= 0) {
+                                  setSplitPaymentAmounts((p) => ({ ...p, [key]: val }));
+                                }
+                              }}
+                              onKeyDown={(e) => {
+                                if (isLast && e.key === "Enter" && splitPaymentAmounts[key] === "" && isUnder) {
+                                  setSplitPaymentAmounts((p) => ({ ...p, [key]: diff.toFixed(2) }));
+                                }
+                              }}
+                              placeholder={isLast && isUnder ? diff.toFixed(2) : "0.00"}
+                              className={`h-9 w-full min-w-0 rounded-md border px-2 text-center text-xs text-[#111827] transition-colors focus:outline-none ${boxTone}`}
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <div
+                      className={`flex items-center justify-between rounded-lg border px-3 py-2 text-xs font-semibold ${
+                        isMatched
+                          ? "border-green-200 bg-green-50 text-green-700"
+                          : isOver
+                          ? "border-red-200 bg-red-50 text-red-700"
+                          : "border-amber-200 bg-amber-50 text-amber-800"
+                      }`}
+                    >
+                      <span>
+                        {isMatched
+                          ? "✓ Matches the total"
+                          : isOver
+                          ? `Over by ₹ ${Math.abs(diff).toFixed(2)}`
+                          : `Balance ₹ ${diff.toFixed(2)}`}
+                      </span>
+                      {currentSplitTotal > 0 && (
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          onClick={() => setSplitPaymentAmounts(EMPTY_SPLIT)}
+                          className="text-[11px] font-medium underline opacity-70 hover:opacity-100 cursor-pointer"
+                        >
+                          Reset
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+
+            {/* SAVE */}
+            <div className="mt-auto">
               <button
                 type="button"
+                data-enter-target
                 onClick={() => handleSaveInvoice("sent")}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && e.shiftKey) {
+                    e.preventDefault();
+                    moveBackFrom(e.currentTarget);
+                  }
+                }}
                 disabled={isSaving}
                 className={
                   isSaving
@@ -3857,7 +4274,7 @@ Customer Service Available`;
                     : "rf-btn-primary w-full !py-3 !rounded-xl cursor-pointer"
                 }
               >
-                {isSaving ? "Saving..." : "Save & Send to Whatsapp"}
+                {isSaving ? "Saving..." : "Save & Send to WhatsApp"}
               </button>
             </div>
           </div>
@@ -4820,6 +5237,8 @@ const SalesPersonSelect = ({ label, placeholder, value, onChange, options = [], 
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [inputValue, setInputValue] = useState(value || "");
+  // True while the user is typing in the main box; the list then narrows to what they typed
+  const [typing, setTyping] = useState(false);
   const containerRef = useRef(null);
   const inputRef = useRef(null);
 
@@ -4844,8 +5263,10 @@ const SalesPersonSelect = ({ label, placeholder, value, onChange, options = [], 
     return () => document.removeEventListener("mousedown", handleClickOutside);
   }, [inputValue, value, onChange]);
 
+  const optionName = (option) => (typeof option === 'string' ? option : option.name || option.fullName);
+
   const filteredOptions = useMemo(() => {
-    const term = search.trim().toLowerCase();
+    const term = (search.trim() || (typing ? inputValue.trim() : "")).toLowerCase();
     if (!term) {
       return options;
     }
@@ -4855,24 +5276,62 @@ const SalesPersonSelect = ({ label, placeholder, value, onChange, options = [], 
       }
       return option.name?.toLowerCase().includes(term) || option.fullName?.toLowerCase().includes(term);
     });
-  }, [options, search]);
+  }, [options, search, typing, inputValue]);
 
   const handleInputChange = (e) => {
     const newValue = e.target.value;
     setInputValue(newValue);
+    setTyping(true);
     setOpen(true);
     onChange(newValue);
+  };
+
+  // Set the value and close, without moving focus (Enter navigation moves it)
+  const commitOption = (name) => {
+    setInputValue(name);
+    onChange(name);
+    setOpen(false);
+    setSearch("");
+    setTyping(false);
+  };
+
+  // Enter in the main box: take the exact match, or the only match, else keep what was typed
+  const handleMainKeyDown = (e) => {
+    if (e.key !== "Enter") return;
+    const typed = inputValue.trim().toLowerCase();
+    if (typed) {
+      const names = options.map(optionName).filter(Boolean);
+      const partial = names.filter((n) => n.toLowerCase().includes(typed));
+      const pick = names.find((n) => n.toLowerCase() === typed) || (partial.length === 1 ? partial[0] : null);
+      if (pick) {
+        commitOption(pick);
+        return;
+      }
+    }
+    setOpen(false);
+    setSearch("");
+    setTyping(false);
+  };
+
+  // Enter in the list's search box: pick the best match (or use the typed name)
+  const handleSearchKeyDown = (e) => {
+    if (e.key !== "Enter") return;
+    const term = search.trim();
+    if (!term) {
+      setOpen(false);
+      return;
+    }
+    const exact = options.map(optionName).find((n) => n && n.toLowerCase() === term.toLowerCase());
+    const first = filteredOptions[0] ? optionName(filteredOptions[0]) : null;
+    commitOption(exact || first || term);
   };
 
   const handleSearchChange = (e) => {
     setSearch(e.target.value);
   };
 
-  const handleOptionSelect = (optionName) => {
-    setInputValue(optionName);
-    onChange(optionName);
-    setOpen(false);
-    setSearch("");
+  const handleOptionSelect = (name) => {
+    commitOption(name);
     inputRef.current?.focus();
   };
 
@@ -4886,17 +5345,22 @@ const SalesPersonSelect = ({ label, placeholder, value, onChange, options = [], 
   };
 
   return (
-    <div className="relative flex w-full flex-col text-sm" ref={containerRef}>
+    <div className="relative flex w-full flex-col text-sm" ref={containerRef} data-enter-group>
       <label className="block text-xs font-medium text-[#374151] mb-1.5">
         {label} {required && <span className="text-red-500">*</span>}
       </label>
       <div className="relative">
         <input
           ref={inputRef}
+          data-enter-anchor
           type="text"
           value={inputValue}
           onChange={handleInputChange}
-          onFocus={() => setOpen(true)}
+          onKeyDown={handleMainKeyDown}
+          onFocus={() => {
+            setTyping(false);
+            setOpen(true);
+          }}
           placeholder={placeholder}
           disabled={disabled}
           className={`w-full h-[42px] rounded-none border px-3.5 pr-10 text-sm transition ${
@@ -4922,7 +5386,7 @@ const SalesPersonSelect = ({ label, placeholder, value, onChange, options = [], 
       </div>
       
       {open && (
-        <div className="absolute z-50 top-full mt-1 w-full rounded-none border border-[#e5e7eb] bg-white shadow-lg">
+        <div data-enter-skip className="absolute z-50 top-full mt-1 w-full rounded-none border border-[#e5e7eb] bg-white shadow-lg">
           {/* Search Header */}
           <div className="flex items-center gap-2 px-3 py-2 border-b border-[#f3f4f6]">
             <Search size={16} className="text-[#9ca3af]" />
@@ -4933,6 +5397,7 @@ const SalesPersonSelect = ({ label, placeholder, value, onChange, options = [], 
               placeholder="Search sales persons..."
               className="flex-1 text-sm text-[#1f2937] placeholder:text-[#9ca3af] border-none outline-none bg-transparent"
               onClick={(e) => e.stopPropagation()}
+              onKeyDown={handleSearchKeyDown}
             />
           </div>
           

@@ -26,6 +26,13 @@ import { mapLocNameToWarehouse as mapWarehouse } from "../utils/warehouseMapping
 import { daybookToday } from "../utils/daybookDates";
 import { locCodeForStore, getStoreGstin, useActiveStores } from "../utils/storeService";
 
+// What the customer paid for a line (tax inclusive): qty × rate less the item's
+// own discount. Older invoices have no discount, so this is just qty × rate.
+const lineNetValue = (item) => {
+  const gross = (parseFloat(item?.quantity) || 0) * (parseFloat(item?.rate) || 0);
+  return Math.max(0, gross - (parseFloat(item?.discountAmount) || 0));
+};
+
 const SalesInvoiceDetail = () => {
   const isSidebarOpen = useSidebar();
   const { id } = useParams();
@@ -363,7 +370,9 @@ const SalesInvoiceDetail = () => {
     const originalQuantity = parseFloat(item.quantity || 0);
     if (originalQuantity <= 0) return 0;
     
-    const originalItemSubTotal = parseFloat((item.rate * originalQuantity) || 0);
+    // Use what was charged for the line, so an item sold at a discount is
+    // refunded at the discounted price, not the full rate
+    const originalItemSubTotal = lineNetValue(item);
     const originalInvoiceSubTotal = parseFloat(invoice.subTotal || 0);
     
     const returnQuantityRatio = item.returnQuantity / originalQuantity;
@@ -393,7 +402,7 @@ const SalesInvoiceDetail = () => {
       return Math.max(0, returnAmountWithTax);
     }
     
-    return item.returnQuantity * parseFloat(item.rate || 0);
+    return lineNetValue(item) * (item.returnQuantity / originalQuantity);
   };
 
   const calculateTotalReturnAmountWithTax = () => {
@@ -476,21 +485,34 @@ const SalesInvoiceDetail = () => {
             return originalItem;
           }
 
-          const remainingQty = (originalItem.quantity || 0) - returnedItem.returnQuantity;
+          const originalQty = parseFloat(originalItem.quantity) || 0;
+          const remainingQty = originalQty - returnedItem.returnQuantity;
           if (remainingQty <= 0) {
             return null;
           }
 
-          return {
+          // Keep the line's discount in proportion to the pieces still sold
+          const keep = originalQty > 0 ? remainingQty / originalQty : 0;
+          const scaled = (v) => Math.round((parseFloat(v) || 0) * keep * 100) / 100;
+          const updated = {
             ...originalItem,
             quantity: remainingQty,
-            amount: remainingQty * originalItem.rate,
+            amount: originalItem.amount != null ? scaled(originalItem.amount) : remainingQty * originalItem.rate,
           };
+          if ((parseFloat(originalItem.discountAmount) || 0) > 0) {
+            updated.discountAmount = scaled(originalItem.discountAmount);
+            if (originalItem.discountType === "₹") updated.discountValue = scaled(originalItem.discountValue);
+            updated.lineTotal = Math.max(0, Math.round((remainingQty * (parseFloat(originalItem.rate) || 0) - updated.discountAmount) * 100) / 100);
+          } else if (originalItem.lineTotal != null) {
+            updated.lineTotal = Math.round(remainingQty * (parseFloat(originalItem.rate) || 0) * 100) / 100;
+          }
+          return updated;
         })
         .filter(Boolean);
 
       if (updatedLineItems.length > 0) {
-        const remainingSubTotal = updatedLineItems.reduce((sum, item) => sum + item.amount, 0);
+        // Sub total is tax inclusive and after item discounts, same as when the invoice was made
+        const remainingSubTotal = updatedLineItems.reduce((sum, item) => sum + lineNetValue(item), 0);
         const originalSubTotal = parseFloat(invoice.subTotal || 0);
         const ratio = originalSubTotal > 0 ? remainingSubTotal / originalSubTotal : 1;
 
@@ -1124,6 +1146,11 @@ const SalesInvoiceDetail = () => {
                                   minimumFractionDigits: 2,
                                   maximumFractionDigits: 2
                                 })}
+                                {parseFloat(item.discountAmount) > 0 && (
+                                  <span className="block text-[10px] font-normal text-red-600">
+                                    Disc {item.discountType === "₹" ? "" : `${parseFloat(item.discountValue) || 0}% · `}−{parseFloat(item.discountAmount).toFixed(2)}
+                                  </span>
+                                )}
                               </td>
                               <td className="py-3 px-3 text-center text-[#4B5563] border-r border-[#E5E7EB]">
                                 <div className="text-[10px] text-[#6B7280]">{cgstPercent > 0 ? cgstPercent.toFixed(1) : '2.5'}%</div>
@@ -1138,7 +1165,7 @@ const SalesInvoiceDetail = () => {
                                 </div>
                               </td>
                               <td className="py-3 px-3 text-right font-bold text-[#111827]">
-                                {parseFloat(item.rate || 0).toLocaleString('en-IN', {
+                                {lineNetValue(item).toLocaleString('en-IN', {
                                   minimumFractionDigits: 2,
                                   maximumFractionDigits: 2
                                 })}

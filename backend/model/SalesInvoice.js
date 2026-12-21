@@ -91,6 +91,12 @@ const salesInvoiceSchema = new mongoose.Schema(
         rate: Number,
         tax: String,
         amount: Number,
+        // Per-item discount: discountValue is a % or a ₹ figure (discountType),
+        // discountAmount is the rupees it took off, lineTotal = qty × rate − discountAmount
+        discountValue: Number,
+        discountType: String,
+        discountAmount: Number,
+        lineTotal: Number,
       },
     ],
     customerNotes: {

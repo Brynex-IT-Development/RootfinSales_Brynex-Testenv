@@ -199,6 +199,8 @@ const Nav = () => {
         },
         { key: "expenses", label: "Expenses", Icon: Banknote, to: "/expenses", show: hasModule("expenses") },
         { key: "lateClosures", label: "Late Closures", Icon: CalendarClock, to: "/pending-closures", show: hasModule("late_closures") },
+        // Admin / Super Admin review day book edits sent by store staff
+        { key: "editApprovals", label: "Edit Approvals", Icon: ShieldCheck, to: "/edit-approvals", show: isAdminOrSuperAdmin(currentuser) },
         { key: "closeReport", label: "Close Report", Icon: ClipboardCheck, to: "/CloseReport", show: hasModule("close_report") },
         { key: "adminClose", label: "Admin Close", Icon: LockKeyhole, to: "/AdminClose", show: hasModule("admin_close") },
         {

@@ -35,6 +35,17 @@ const transactionHistorySchema = new mongoose.Schema({
   newData: {
     type: Object, // Optional for DELETE
     default: null,
+  },
+  // Set when the edit was made by a non-admin and applied after an Admin approved it
+  approvedBy: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'User',
+    default: null,
+  },
+  editRequestId: {
+    type: mongoose.Schema.Types.ObjectId,
+    ref: 'TransactionEditRequest',
+    default: null,
   }
 }, { timestamps: true });
 

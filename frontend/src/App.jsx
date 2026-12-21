@@ -18,6 +18,7 @@ import Login from "./pages/Login.jsx";
 import CloseReport from "./pages/CloseReport.jsx";
 import AdminClose from "./pages/AdminClose.jsx";
 import PendingDaybookClosures from "./pages/PendingDaybookClosures.jsx";
+import EditApprovals from "./pages/EditApprovals.jsx";
 import ManageStores from "./pages/ManageStores.jsx";
 import AddNewStore from "./pages/AddNewStore.jsx";
 import AddNewUser from "./pages/AddNewUser.jsx";
@@ -263,6 +264,7 @@ const App = () => {
           <Route path="/CloseReport" element={<RequireLogin><CloseReport /></RequireLogin>} />
           <Route path="/AdminClose" element={<RequireLogin><AdminClose /></RequireLogin>} />
           <Route path="/pending-closures" element={<RequireLogin><PendingDaybookClosures /></RequireLogin>} />
+          <Route path="/edit-approvals" element={currentuser && isAdminOrSuperAdmin(currentuser) ? <EditApprovals /> : <Navigate to="/" />} />
           <Route path="/ManageStores" element={isAdmin || isSuperAdmin(currentuser) ? <ManageStores /> : <Navigate to='/' />} />
           
           {/* Manage Users Routes */}

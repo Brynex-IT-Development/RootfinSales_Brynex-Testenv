@@ -2,11 +2,11 @@ import express from 'express';
 import { Login, SignUp, GetAllStores, GetAllUsers, UpdateUser, ResetPassword, DeleteUser } from '../controllers/LoginAndSignup.js';
 import { CreatePayment, GetPayment, getOptimizedTransactions } from '../controllers/TransactionController.js';
 import { CloseController, GetAllCloseData, GetCloseController, GetPendingClosures, ApproveClosure, getFinancialSummaryWithEdit } from '../controllers/CloseController.js';
-import { requireClosureApprover } from '../utils/closureAuth.js';
-import { editTransaction} from '../controllers/EditController.js';
+import { requireClosureApprover, requireUser, requireEditApprover } from '../utils/closureAuth.js';
+import { editTransaction, listEditRequests, approveEditRequest, rejectEditRequest } from '../controllers/EditController.js';
+import { isEditApprover, canAccessLocCode } from '../utils/paymentEdit.js';
 import Transaction from '../model/Transaction.js';
 import CloseTransaction from '../model/Closing.js';
-import { propagateCashDiff } from '../utils/cashPropagation.js';
 import {DownloadAttachment} from "../controllers/TransactionController.js";
 
 
@@ -293,10 +293,16 @@ router.get('/getTransactions', async (req, res) => {
 
 
 // routes/user.js
-router.post('/syncTransaction', async (req, res) => {
+// Copies a TWS day book row into MongoDB so it can be edited. Signed-in users only,
+// and only for their own store unless Admin. It never overwrites an entry that is
+// already stored: changes to stored entries must go through /editTransaction (and
+// the approval flow for non-admins).
+router.post('/syncTransaction', requireUser, async (req, res) => {
   try {
-    console.log("Incoming sync data:", req.body);
-    
+    if (!isEditApprover(req.user) && !canAccessLocCode(req.user, req.body.locCode)) {
+      return res.status(403).json({ error: "You can only sync entries from your own store." });
+    }
+
     const filter = { 
       invoiceNo: req.body.invoiceNo,
       locCode: req.body.locCode,
@@ -304,46 +310,36 @@ router.post('/syncTransaction', async (req, res) => {
     };
 
     const existingTx = await Transaction.findOne(filter);
-    // If existingTx is null, this is an initial sync of a TWS transaction.
-    // The TWS cash amount is already included in the day's total cash, so cashDiff should be 0.
-    const oldCash = existingTx ? (Number(existingTx.cash) || 0) : (Number(req.body.cash) || 0);
-    const newCash = Number(req.body.cash) || 0;
-    const cashDiff = newCash - oldCash;
-
+    if (existingTx) {
+      return res.status(200).json({ message: "Already synced", data: existingTx });
+    }
+    // Initial sync of a TWS transaction: its cash is already in the day's total, so the
+    // closings don't change.
     const updateData = {
       ...req.body,
-      editedBy: req.body.editedBy || "sync",
+      editedBy: `sync:${req.user._id}`,
       editedAt: new Date()
     };
+    delete updateData._id;
 
-    const propagateCloseDiff = async () => {
-      if (cashDiff !== 0 && req.body.locCode && req.body.date) {
-        await propagateCashDiff(req.body.locCode, req.body.date, cashDiff, true);
-      }
-    };
-
-    // Try atomic upsert first (compound key: invoiceNo + locCode + type)
+    // Insert-only upsert (compound key: invoiceNo + locCode + type): a row created by a
+    // concurrent sync is returned as it is, never overwritten.
     try {
       const result = await Transaction.findOneAndUpdate(
         filter,
-        { $set: updateData },
+        { $setOnInsert: updateData },
         { upsert: true, new: true, setDefaultsOnInsert: true }
       );
-      await propagateCloseDiff();
       const status = result ? 200 : 201;
       return res.status(status).json({ message: "Synced", data: result });
     } catch (upsertErr) {
-      // If unique index on invoiceNo blocks the upsert (duplicate key), fall back to update-only
+      // Duplicate key: another sync inserted it first — return that row
       if (upsertErr.code === 11000) {
-        console.warn("⚠️ Duplicate key on invoiceNo — falling back to update by invoiceNo+locCode");
-        const fallback = await Transaction.findOneAndUpdate(
-          { invoiceNo: req.body.invoiceNo, locCode: req.body.locCode },
-          { $set: updateData },
-          { new: true }
+        const fallback = await Transaction.findOne(
+          { invoiceNo: req.body.invoiceNo, locCode: req.body.locCode, type: req.body.type }
         );
         if (fallback) {
-          await propagateCloseDiff();
-          return res.status(200).json({ message: "Updated (fallback)", data: fallback });
+          return res.status(200).json({ message: "Already synced", data: fallback });
         }
         // If still not found, return the error
         return res.status(409).json({ error: "Duplicate invoiceNo — could not sync." });
@@ -363,7 +359,12 @@ router.post('/syncTransaction', async (req, res) => {
 
 
 
-router.put('/editTransaction/:id', editTransaction);
+router.put('/editTransaction/:id', requireUser, editTransaction);
+
+// Day book edit approval: non-admin edits wait here until an Admin approves them
+router.get('/editRequests', requireUser, listEditRequests);
+router.put('/editRequests/:id/approve', requireEditApprover, approveEditRequest);
+router.put('/editRequests/:id/reject', requireEditApprover, rejectEditRequest);
 
 
 

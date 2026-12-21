@@ -15,6 +15,7 @@ const ROUTE_RULES = [
   { pattern: /^\/CloseReport$/, crumbs: [{ label: "Home", path: "/" }, { label: "Close Report" }] },
   { pattern: /^\/AdminClose$/, crumbs: [{ label: "Home", path: "/" }, { label: "Admin Close" }] },
   { pattern: /^\/pending-closures$/, crumbs: [{ label: "Home", path: "/" }, { label: "Late Closures" }] },
+  { pattern: /^\/edit-approvals$/, crumbs: [{ label: "Home", path: "/" }, { label: "Edit Approvals" }] },
   { pattern: /^\/CashBankLedger$/, crumbs: [{ label: "Home", path: "/" }, { label: "Cash & Bank Ledger" }] },
   { pattern: /^\/ManageStores$/, crumbs: [{ label: "Home", path: "/" }, { label: "Manage Stores" }] },
 

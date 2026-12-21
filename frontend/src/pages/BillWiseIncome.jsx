@@ -11,6 +11,8 @@ import { excludeAdminOnlyTransactions } from "../utils/adminTransactionVisibilit
 import { getTxTime } from "../utils/txTime.js";
 import { baseExpenseCats } from "../config/expenseCategories.js";
 import { findStore, getActiveStores } from "../utils/storeService.js";
+import TransactionEditReviewModal from "../components/TransactionEditReviewModal.jsx";
+import { canApproveEdits, syncTransaction, normalizeEditValues, fetchEditRequests, buildPendingLookup, formatINR } from "../utils/transactionEdits.js";
 
 const headers = [
     { label: "Date", key: "date" },
@@ -236,16 +238,21 @@ const DayBookInc = ({ admin = false }) => {
         return saved ? JSON.parse(saved) : Array(denominations.length).fill("");
     });
 
-    const userPower = (currentusers?.power || "").toLowerCase().trim();
-    const userRole = (currentusers?.role || "").toLowerCase().trim();
-    const showAction =
-        userPower === "admin" ||
-        userPower === "super_admin" ||
-        userPower === "superadmin" ||
-        userRole === "admin" ||
-        userRole === "super_admin" ||
-        userRole === "superadmin" ||
-        userRole === "super admin";
+    // Everyone can edit. Admin / Super Admin edits apply straight away; anyone else's
+    // edit goes to an Admin for approval and the day book only changes once approved.
+    const showAction = Boolean(currentusers);
+    const canApprove = canApproveEdits(currentusers);
+    const [editOriginal, setEditOriginal] = useState(null);
+    const [review, setReview] = useState(null);
+    const [pendingRequests, setPendingRequests] = useState([]);
+    const pendingFor = useMemo(() => buildPendingLookup(pendingRequests), [pendingRequests]);
+
+    useEffect(() => {
+        if (!currentusers?.locCode) return;
+        fetchEditRequests({ status: "pending", locCode: currentusers.locCode })
+            .then((res) => setPendingRequests(res.data || []))
+            .catch((err) => console.warn("Couldn't load pending edit requests:", err.message));
+    }, [currentusers?.locCode]);
 
     const [year, month, day] = currentDate.split("-");
     const date = `${day}-${month}-${year}`;
@@ -927,16 +934,22 @@ const DayBookInc = ({ admin = false }) => {
         fetchEditedTransactions();
     }, []);
 
+    // Payment values shown on a day book row (TWS rows keep them in per-type fields)
+    const paymentValuesFromRow = (transaction) => ({
+        cash: Number(transaction.cash || transaction.bookingCashAmount || transaction.rentoutCashAmount || transaction.returnCashAmount || -(transaction.deleteCashAmount) || 0),
+        rbl: Number(transaction.rbl || 0),
+        bank: Number(transaction.bank || transaction.bookingBankAmount || transaction.rentoutBankAmount || transaction.returnBankAmount || -(transaction.deleteBankAmount) || 0),
+        upi: Number(transaction.upi || transaction.bookingUPIAmount || transaction.rentoutUPIAmount || transaction.returnUPIAmount || -(transaction.deleteUPIAmount) || 0),
+        securityAmount: Number(transaction.securityAmount || 0),
+        Balance: Number(transaction.Balance || 0),
+    });
+
     const handleEditClick = async (transaction, index) => {
         setIsSyncing(true);
+        const values = paymentValuesFromRow(transaction);
 
         if (!transaction._id) {
-            const cashVal = transaction.cash || transaction.bookingCashAmount || transaction.rentoutCashAmount || 0;
-            const rblVal = transaction.rbl || 0;
-            const bankVal = transaction.bank || transaction.bookingBankAmount || transaction.rentoutBankAmount || 0;
-            const upiVal = transaction.upi || transaction.bookingUPIAmount || transaction.rentoutUPIAmount || 0;
-            const totalAmount = Number(cashVal) + Number(rblVal) + Number(bankVal) + Number(upiVal);
-            
+            const totalAmount = values.cash + values.rbl + values.bank + values.upi;
             const patchedTransaction = {
                 invoiceNo: transaction.invoiceNo || transaction.locCode || "",
                 customerName: transaction.customerName || "",
@@ -946,51 +959,48 @@ const DayBookInc = ({ admin = false }) => {
                 subCategory: transaction.SubCategory || transaction.category || '',
                 paymentMethod: 'cash',
                 date: new Date(transaction.date || currentDate),
-                cash: String(cashVal),
-                rbl: String(rblVal),
-                bank: String(bankVal),
-                upi: String(upiVal),
+                cash: String(values.cash),
+                rbl: String(values.rbl),
+                bank: String(values.bank),
+                upi: String(values.upi),
                 amount: String(totalAmount),
-                securityAmount: Number(transaction.securityAmount || 0),
-                Balance: Number(transaction.Balance || 0),
+                securityAmount: values.securityAmount,
+                Balance: values.Balance,
                 billValue: Number(transaction.billValue || transaction.invoiceAmount || 0),
                 totalTransaction: totalAmount,
-                editedBy: "000000000000000000000000",
-                editedAt: new Date(),
             };
 
             try {
-                const response = await fetch(`${baseUrl.baseUrl}user/syncTransaction`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(patchedTransaction),
-                });
-
-                const result = await response.json();
-
-                if (!response.ok) {
-                    alert("❌ Failed to sync transaction.\n" + (result?.error || 'Unknown error'));
-                    setIsSyncing(false);
-                    return;
-                }
-
+                const result = await syncTransaction(patchedTransaction);
                 transaction._id = result.data._id;
                 filteredTransactions[index]._id = result.data._id;
             } catch (err) {
-                alert("❌ Sync error: " + err.message);
+                alert("❌ Couldn't open this entry for editing.\n" + err.message);
                 setIsSyncing(false);
                 return;
             }
         }
 
+        // Store users don't type amounts: they only pick the correct payment mode
+        if (!canApprove) {
+            const type = transaction.Category || transaction.type || "";
+            setReview({
+                id: transaction._id,
+                invoiceNo: transaction.invoiceNo || transaction.locCode || "",
+                customerName: transaction.customerName || "",
+                type,
+                categoryLabel: categoryLabelOf(transaction),
+                billValue: Number(transaction.billValue || transaction.invoiceAmount || 0),
+                before: normalizeEditValues(type, values),
+            });
+            setIsSyncing(false);
+            return;
+        }
+
+        setEditOriginal(values);
         setEditedTransaction({
             _id: transaction._id,
-            cash: transaction.cash || transaction.bookingCashAmount || transaction.rentoutCashAmount || transaction.returnCashAmount || -(transaction.deleteCashAmount) || 0,
-            rbl: transaction.rbl || 0,
-            bank: transaction.bank || transaction.bookingBankAmount || transaction.rentoutBankAmount || transaction.returnBankAmount || -(transaction.deleteBankAmount) || 0,
-            upi: transaction.upi || transaction.bookingUPIAmount || transaction.rentoutUPIAmount || transaction.returnUPIAmount || -(transaction.deleteUPIAmount) || 0,
-            securityAmount: transaction.securityAmount || 0,
-            Balance: transaction.Balance || 0,
+            ...values,
             date: transaction.date || "",
             customerName: transaction.customerName || "",
             invoiceNo: transaction.invoiceNo || transaction.locCode || "",
@@ -1005,6 +1015,12 @@ const DayBookInc = ({ admin = false }) => {
 
         setEditingIndex(index);
         setIsSyncing(false);
+    };
+
+    const cancelEdit = () => {
+        setEditingIndex(null);
+        setEditedTransaction({});
+        setEditOriginal(null);
     };
 
     const handleInputChange = (field, raw) => {
@@ -1050,125 +1066,61 @@ const DayBookInc = ({ admin = false }) => {
         });
     };
 
-    const handleSave = async () => {
-        const {
-            _id,
-            cash, rbl, bank, upi,
-            date,
-            invoiceNo = "",
-            invoice = "",
-            customerName,
-            securityAmount,
-            Balance,
-            paymentMethod,
-        } = editedTransaction;
-
-        if (!_id) {
+    // Save opens the review: Admins save directly, everyone else sends it for approval
+    const handleSave = () => {
+        if (!editedTransaction._id) {
             alert("❌ Cannot update: missing transaction ID.");
             return;
         }
+        const type = editedTransaction.Category || "";
+        setReview({
+            id: editedTransaction._id,
+            invoiceNo: editedTransaction.invoiceNo,
+            customerName: editedTransaction.customerName,
+            type,
+            categoryLabel: categoryLabelOf(editedTransaction),
+            billValue: Number(editedTransaction.billValue) || 0,
+            before: normalizeEditValues(type, editOriginal || {}),
+            after: normalizeEditValues(type, editedTransaction),
+        });
+    };
 
-        try {
-            const numSec = Number(securityAmount) || 0;
-            const numBal = Number(Balance) || 0;
+    const handleReviewDone = (result) => {
+        const type = editedTransaction.Category || "";
+        const key = `${String(editedTransaction.invoiceNo).trim()}-${type.toLowerCase()}`;
+        setReview(null);
 
-            let adjCash = Number(cash) || 0;
-            let adjRbl = Number(rbl) || 0;
-            let adjBank = Number(bank) || 0;
-            let adjUpi = Number(upi) || 0;
-
-            // Expenses (like returns and cancellations) are always saved as negative amounts,
-            // even if typed as positive numbers
-            const negRow = ["return", "cancel", "expense"].includes(
-                (editedTransaction.Category || "").toLowerCase()
-            );
-            if (negRow) {
-                adjCash = -Math.abs(adjCash);
-                adjRbl = -Math.abs(adjRbl);
-                adjBank = -Math.abs(adjBank);
-                adjUpi = -Math.abs(adjUpi);
-            }
-
-            const isRentOut = editedTransaction.Category === "RentOut";
-            const originalBillValue = editedTransaction.billValue;
-            const computedTotal = isRentOut
-                ? numSec + numBal
-                : adjCash + adjRbl + adjBank + adjUpi;
-
-            const paySum = adjCash + adjRbl + adjBank + adjUpi;
-            if (!isRentOut && paySum !== computedTotal) {
-                if (adjCash !== 0) { adjCash = computedTotal; adjRbl = adjBank = adjUpi = 0; }
-                else if (adjRbl !== 0) { adjRbl = computedTotal; adjCash = adjBank = adjUpi = 0; }
-                else if (adjBank !== 0) { adjBank = computedTotal; adjCash = adjRbl = adjUpi = 0; }
-                else { adjUpi = computedTotal; adjCash = adjRbl = adjBank = 0; }
-            }
-
-            const payload = {
-                cash: adjCash,
-                rbl: adjRbl,
-                bank: adjBank,
-                upi: adjUpi,
-                date,
-                invoiceNo: invoiceNo || invoice,
-                customerName: customerName || "",
-                paymentMethod,
-                securityAmount: numSec,
-                Balance: numBal,
-                billValue: originalBillValue,
-                amount: computedTotal,
-                totalTransaction: computedTotal,
-                type: editedTransaction.Category || "RentOut",
-                category: editedTransaction.SubCategory || "Security",
-                subCategory1: editedTransaction.SubCategory1 || "Balance Payable",
-            };
-
-            const res = await fetch(`${baseUrl.baseUrl}user/editTransaction/${_id}`, {
-                method: "PUT",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(payload),
-            });
-            const json = await res.json();
-
-            if (!res.ok) {
-                alert("❌ Update failed: " + (json?.message || "Unknown error"));
-                return;
-            }
-            alert("✅ Transaction updated.");
-            
-            const updatedRow = {
-                _id,
-                invoiceNo: invoiceNo || invoice,
-                cash: adjCash,
-                rbl: adjRbl,
-                bank: adjBank,
-                upi: adjUpi,
-                securityAmount: numSec,
-                Balance: numBal,
-                billValue: originalBillValue,
-                amount: computedTotal,
-                totalTransaction: computedTotal,
-            };
-            
-            const key = `${String(invoiceNo || invoice).trim()}-${(editedTransaction.Category || '').toLowerCase()}`;
-            setEditedTransactionsMap(prev => ({
-                ...prev,
-                [key]: updatedRow
-            }));
-            
-            setEditingIndex(null);
-            setEditedTransaction({});
-
-        } catch (err) {
-            console.error("Update error:", err);
-            alert("❌ Update failed: " + err.message);
+        if (result.status === "pending") {
+            setPendingRequests(prev => [result.data, ...prev]);
+            cancelEdit();
+            alert("✅ " + result.message);
+            return;
         }
+
+        const saved = result.data || {};
+        const updatedRow = {
+            _id: saved._id || editedTransaction._id,
+            invoiceNo: editedTransaction.invoiceNo,
+            cash: Number(saved.cash) || 0,
+            rbl: Number(saved.rbl) || 0,
+            bank: Number(saved.bank) || 0,
+            upi: Number(saved.upi) || 0,
+            securityAmount: Number(saved.securityAmount) || 0,
+            Balance: Number(saved.Balance) || 0,
+            billValue: Number(saved.billValue) || Number(editedTransaction.billValue) || 0,
+            amount: Number(saved.amount) || 0,
+            totalTransaction: Number(saved.totalTransaction) || 0,
+        };
+        setEditedTransactionsMap(prev => ({ ...prev, [key]: updatedRow }));
+        cancelEdit();
+        alert("✅ Transaction updated.");
     };
 
     useEnterToSave(() => {
         if (editingIndex !== null) {
             handleSave();
         }
-    }, editingIndex === null);
+    }, editingIndex === null || review !== null);
 
     const csvData = filteredTransactions.map(transaction => ({
       ...transaction,
@@ -1449,24 +1401,10 @@ const DayBookInc = ({ admin = false }) => {
                                                             <td className="h-[46px] px-3.5 text-[13px] text-[#4A4A4A] border-r border-[#F3F3F3] whitespace-nowrap">{displaySubCategory}</td>
                                                             <td className="h-[46px] px-3.5 text-[13px] text-[#6A6A6A] border-r border-[#F3F3F3] max-w-[160px] truncate">{displayRemarks}</td>
                                                             <td className="h-[46px] px-3.5 text-[13px] text-right font-medium border-r border-[#F3F3F3] whitespace-nowrap tabular-nums">
-                                                                {isEditing ? (
-                                                                    <input
-                                                                        type="number"
-                                                                        value={editedTransaction.amount}
-                                                                        onChange={(e) => handleInputChange("amount", e.target.value)}
-                                                                        className="w-20 p-1 border border-[#E5E5E5] rounded-[6px] text-xs text-right outline-none focus:border-[#F2572B]"
-                                                                    />
-                                                                ) : displayAmount}
+                                                                {isEditing ? editedTransaction.amount : displayAmount}
                                                             </td>
                                                             <td className="h-[46px] px-3.5 text-[13px] text-right font-medium border-r border-[#F3F3F3] whitespace-nowrap tabular-nums">
-                                                                {isEditing ? (
-                                                                    <input
-                                                                        type="number"
-                                                                        value={editedTransaction.totalTransaction}
-                                                                        onChange={(e) => handleInputChange("totalTransaction", e.target.value)}
-                                                                        className="w-20 p-1 border border-[#E5E5E5] rounded-[6px] text-xs text-right outline-none focus:border-[#F2572B]"
-                                                                    />
-                                                                ) : displayTotalTxn}
+                                                                {isEditing ? editedTransaction.totalTransaction : displayTotalTxn}
                                                             </td>
                                                             <td className="h-[46px] px-3.5 text-right text-[13px] text-[#6A6A6A] border-r border-[#F3F3F3] whitespace-nowrap">
                                                                 {displayDiscount}
@@ -1521,18 +1459,35 @@ const DayBookInc = ({ admin = false }) => {
                                                             {showAction && (
                                                                 <td className="py-3 px-3 text-center border-l border-[#F3F3F3] whitespace-nowrap">
                                                                     {isEditing ? (
-                                                                        <button
-                                                                            onClick={handleSave}
-                                                                            className="bg-emerald-600 text-white px-2.5 py-1 rounded-md text-xs font-semibold hover:bg-emerald-700 cursor-pointer"
+                                                                        <div className="inline-flex items-center gap-2">
+                                                                            <button
+                                                                                onClick={handleSave}
+                                                                                className="bg-emerald-600 text-white px-2.5 py-1 rounded-md text-xs font-semibold hover:bg-emerald-700 cursor-pointer"
+                                                                            >
+                                                                                Save
+                                                                            </button>
+                                                                            <button
+                                                                                onClick={cancelEdit}
+                                                                                className="text-xs font-medium text-[#6A6A6A] hover:text-[#212121] cursor-pointer"
+                                                                            >
+                                                                                Cancel
+                                                                            </button>
+                                                                        </div>
+                                                                    ) : pendingFor(tx) ? (
+                                                                        <span
+                                                                            title={`Requested by ${pendingFor(tx).requestedBy?.name || pendingFor(tx).requestedBy?.email || "store"}: ` +
+                                                                                ["cash", "rbl", "bank", "upi"].map((m) => `${m.toUpperCase()} ${formatINR(pendingFor(tx).newValues?.[m])}`).join(", ")}
+                                                                            className="inline-block rounded-full bg-amber-50 border border-amber-200 text-amber-700 px-2.5 py-1 text-[11px] font-semibold"
                                                                         >
-                                                                            Save
-                                                                        </button>
+                                                                            Awaiting approval
+                                                                        </span>
                                                                     ) : (
                                                                         <button
                                                                             onClick={() => handleEditClick(tx, idx)}
-                                                                            className="bg-[#1B1B1B] text-white px-2.5 py-1 rounded-md text-xs font-semibold hover:bg-black cursor-pointer"
+                                                                            disabled={isSyncing}
+                                                                            className="bg-[#1B1B1B] text-white px-2.5 py-1 rounded-md text-xs font-semibold hover:bg-black cursor-pointer disabled:opacity-50"
                                                                         >
-                                                                            Edit
+                                                                            {canApprove ? "Edit" : "Request edit"}
                                                                         </button>
                                                                     )}
                                                                 </td>
@@ -1740,6 +1695,15 @@ const DayBookInc = ({ admin = false }) => {
                     </div>
                 </div>
             </div>
+            {review && (
+                <TransactionEditReviewModal
+                    key={`${review.id}-${JSON.stringify(review.after || {})}`}
+                    review={review}
+                    isApprover={canApprove}
+                    onClose={() => setReview(null)}
+                    onDone={handleReviewDone}
+                />
+            )}
         </>
     );
 };

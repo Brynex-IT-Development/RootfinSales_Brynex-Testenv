@@ -9,6 +9,8 @@ import { FiDownload, FiEdit2 } from "react-icons/fi";
 import useSidebar from "../hooks/useSidebar";
 import { excludeAdminOnlyTransactions } from "../utils/adminTransactionVisibility.js";
 import { getTxTime } from "../utils/txTime.js";
+import TransactionEditReviewModal from "../components/TransactionEditReviewModal.jsx";
+import { canApproveEdits, syncTransaction, normalizeEditValues, fetchEditRequests, buildPendingLookup, formatINR } from "../utils/transactionEdits.js";
 
 const categories = [
   { value: "all", label: "All" },
@@ -219,7 +221,21 @@ const Datewisedaybook = () => {
   }, []);
 
   const userRole = (currentusers.role || "").toLowerCase();
-  const showAction = userRole === "super_admin" || userRole === "admin" || (currentusers.power || "").toLowerCase() === "admin";
+  // Everyone can edit. Admin / Super Admin edits apply straight away; anyone else's
+  // edit goes to an Admin for approval and nothing changes until it is approved.
+  const showAction = true;
+  const canApprove = canApproveEdits(currentusers);
+  const [editOriginal, setEditOriginal] = useState(null);
+  const [review, setReview] = useState(null);
+  const [pendingRequests, setPendingRequests] = useState([]);
+  const pendingFor = React.useMemo(() => buildPendingLookup(pendingRequests), [pendingRequests]);
+
+  useEffect(() => {
+    // Admins get every store's pending requests; others only their own store's (server-side)
+    fetchEditRequests({ status: "pending" })
+      .then((res) => setPendingRequests(res.data || []))
+      .catch((err) => console.warn("Couldn't load pending edit requests:", err.message));
+  }, []);
   const isClusterManager = userRole === "cluster_manager" || userRole === "cluster_admin";
   const clusterAllowedLocCodes = currentusers.allowedLocCodes || [];
 
@@ -828,37 +844,43 @@ const Datewisedaybook = () => {
       };
 
       try {
-        const response = await fetch(`${baseUrl.baseUrl}user/syncTransaction`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(patchedTransaction),
-        });
-
-        const result = await response.json();
-
-        if (!response.ok) {
-          console.error("❌ Sync failed:", result);
-          alert("❌ Failed to sync transaction.\n" + (result?.error || 'Unknown error'));
-          setIsSyncing(false);
-          return;
-        }
-
+        const result = await syncTransaction(patchedTransaction);
         transaction._id = result.data._id;
       } catch (err) {
-        alert("❌ Sync error: " + err.message);
+        alert("❌ Couldn't open this entry for editing.\n" + err.message);
         setIsSyncing(false);
         return;
       }
     }
 
+    const values = {
+      cash: Number(transaction.cash) || 0,
+      rbl: Number(transaction.rbl) || 0,
+      bank: Number(transaction.bank) || 0,
+      upi: Number(transaction.upi) || 0,
+      securityAmount: Number(transaction.securityAmount) || 0,
+      Balance: Number(transaction.Balance) || 0,
+    };
+    // Store users don't type amounts: they only pick the correct payment mode
+    if (!canApprove) {
+      const type = transaction.Category || transaction.type || "";
+      setReview({
+        id: transaction._id,
+        invoiceNo: transaction.invoiceNo || transaction.locCode || "",
+        customerName: transaction.customerName || "",
+        type,
+        categoryLabel: [transaction.Category, transaction.SubCategory].filter(Boolean).join(" / "),
+        billValue: Number(transaction.billValue) || 0,
+        before: normalizeEditValues(type, values),
+      });
+      setIsSyncing(false);
+      return;
+    }
+
+    setEditOriginal(values);
     setEditedTransaction({
       _id: transaction._id,
-      cash: transaction.cash || 0,
-      rbl: transaction.rbl || 0, // ✅ Added RBL to edit
-      bank: transaction.bank || 0,
-      upi: transaction.upi || 0,
-      securityAmount: transaction.securityAmount || 0,
-      Balance: transaction.Balance || 0,
+      ...values,
       date: transaction.date || "",
       customerName: transaction.customerName || "",
       invoiceNo: transaction.invoiceNo || transaction.locCode || "",
@@ -886,6 +908,12 @@ const Datewisedaybook = () => {
 
     setEditingIndex(index);
     setIsSyncing(false);
+  };
+
+  const cancelEdit = () => {
+    setEditingIndex(null);
+    setEditedTransaction({});
+    setEditOriginal(null);
   };
 
   const handleInputChange = (field, raw) => {
@@ -927,115 +955,101 @@ const Datewisedaybook = () => {
     });
   };
 
-  const handleSave = async () => {
-    const {
-      _id,
-      cash, rbl, bank, upi, // ✅ Added rbl
-      date,
-      invoiceNo = "",
-      invoice = "",
-      customerName,
-      securityAmount,
-      Balance,
-      paymentMethod,
-    } = editedTransaction;
-
-    if (!_id) {
+  // Save opens the review: Admins save directly, everyone else sends it for approval
+  const handleSave = () => {
+    if (!editedTransaction._id) {
       alert("❌ Cannot update: missing transaction ID.");
       return;
     }
+    const type = editedTransaction.Category || "";
+    setReview({
+      id: editedTransaction._id,
+      invoiceNo: editedTransaction.invoiceNo,
+      customerName: editedTransaction.customerName,
+      type,
+      categoryLabel: [editedTransaction.Category, editedTransaction.SubCategory].filter(Boolean).join(" / "),
+      billValue: Number(editedTransaction.billValue) || 0,
+      before: normalizeEditValues(type, editOriginal || {}),
+      after: normalizeEditValues(type, editedTransaction),
+    });
+  };
 
-    try {
-      const numSec = Number(securityAmount) || 0;
-      const numBal = Number(Balance) || 0;
+  const handleReviewDone = (result) => {
+    const { _id, Category } = editedTransaction;
+    setReview(null);
 
-      let adjCash = Number(cash) || 0;
-      let adjRbl = Number(rbl) || 0; // ✅ Added RBL adjustment
-      let adjBank = Number(bank) || 0;
-      let adjUpi = Number(upi) || 0;
-
-      const negRow = ["return", "cancel"].includes(
-        (editedTransaction.Category || "").toLowerCase()
-      );
-      if (negRow) {
-        adjCash = -Math.abs(adjCash);
-        adjRbl = -Math.abs(adjRbl); // ✅ Added RBL negative handling
-        adjBank = -Math.abs(adjBank);
-        adjUpi = -Math.abs(adjUpi);
-      }
-
-      const isRentOut = editedTransaction.Category === "RentOut";
-      const originalBillValue = editedTransaction.billValue;
-      const computedTotal = isRentOut
-        ? numSec + numBal
-        : adjCash + adjRbl + adjBank + adjUpi; // ✅ Added rbl
-
-      const paySum = adjCash + adjRbl + adjBank + adjUpi; // ✅ Added rbl
-      if (!isRentOut && paySum !== computedTotal) {
-        if (adjCash !== 0) { adjCash = computedTotal; adjRbl = adjBank = adjUpi = 0; }
-        else if (adjRbl !== 0) { adjRbl = computedTotal; adjCash = adjBank = adjUpi = 0; } // ✅ Added RBL priority
-        else if (adjBank !== 0) { adjBank = computedTotal; adjCash = adjRbl = adjUpi = 0; }
-        else { adjUpi = computedTotal; adjCash = adjRbl = adjBank = 0; }
-      }
-
-      const payload = {
-        cash: adjCash,
-        rbl: adjRbl, // ✅ Added RBL to payload
-        bank: adjBank,
-        upi: adjUpi,
-        date,
-        invoiceNo: invoiceNo || invoice,
-        customerName: customerName || "",
-        paymentMethod,
-        securityAmount: numSec,
-        Balance: numBal,
-        billValue: originalBillValue,
-        amount: computedTotal,
-        totalTransaction: computedTotal,
-        type: editedTransaction.Category || "RentOut",
-        category: editedTransaction.SubCategory || "Security",
-        subCategory1: editedTransaction.SubCategory1 || "Balance Payable",
-      };
-
-      const res = await fetch(`${baseUrl.baseUrl}user/editTransaction/${_id}`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-      });
-      const json = await res.json();
-
-      if (!res.ok) {
-        alert("❌ Update failed: " + (json?.message || "Unknown error"));
-        return;
-      }
-      alert("✅ Transaction updated.");
-
-      const updatedRow = {
-        ...editedTransaction,
-        cash: adjCash,
-        rbl: adjRbl, // ✅ Added RBL to updated row
-        bank: adjBank,
-        upi: adjUpi,
-        securityAmount: numSec,
-        Balance: numBal,
-        amount: computedTotal,
-        totalTransaction: computedTotal,
-        billValue: originalBillValue,
-        date,
-        invoiceNo: invoiceNo || invoice,
-      };
-
-      setMongoTransactions(prev =>
-        prev.map(tx => (tx._id === _id && (tx.Category || tx.type) === editedTransaction.Category ? updatedRow : tx))
-      );
-      setMergedTransactions(prev =>
-        prev.map(t => (t._id === _id && (t.Category || t.type) === editedTransaction.Category ? updatedRow : t))
-      );
-      setEditingIndex(null);
-    } catch (err) {
-      console.error("Update error:", err);
-      alert("❌ Update failed: " + err.message);
+    if (result.status === "pending") {
+      setPendingRequests(prev => [result.data, ...prev]);
+      cancelEdit();
+      alert("✅ " + result.message);
+      return;
     }
+
+    const saved = result.data || {};
+    const updatedRow = {
+      ...editedTransaction,
+      cash: Number(saved.cash) || 0,
+      rbl: Number(saved.rbl) || 0,
+      bank: Number(saved.bank) || 0,
+      upi: Number(saved.upi) || 0,
+      securityAmount: Number(saved.securityAmount) || 0,
+      Balance: Number(saved.Balance) || 0,
+      amount: Number(saved.amount) || 0,
+      totalTransaction: Number(saved.totalTransaction) || 0,
+      billValue: Number(saved.billValue) || Number(editedTransaction.billValue) || 0,
+    };
+
+    setMongoTransactions(prev =>
+      prev.map(tx => (tx._id === _id && (tx.Category || tx.type) === Category ? updatedRow : tx))
+    );
+    setMergedTransactions(prev =>
+      prev.map(t => (t._id === _id && (t.Category || t.type) === Category ? updatedRow : t))
+    );
+    cancelEdit();
+    alert("✅ Transaction updated.");
+  };
+
+  const editActionContent = (transaction, index, isEditing) => {
+    if (isSyncing && editingIndex === index) {
+      return <span className="text-gray-400 text-xs">Syncing…</span>;
+    }
+    if (isEditing) {
+      return (
+        <div className="inline-flex items-center gap-2">
+          <button
+            onClick={handleSave}
+            className="bg-emerald-600 text-white px-3 py-1 rounded-none text-xs font-medium hover:bg-emerald-700"
+          >
+            Save
+          </button>
+          <button onClick={cancelEdit} className="text-xs font-medium text-gray-500 hover:text-gray-800">
+            Cancel
+          </button>
+        </div>
+      );
+    }
+    const pending = pendingFor(transaction);
+    if (pending) {
+      return (
+        <span
+          title={`Requested by ${pending.requestedBy?.name || pending.requestedBy?.email || "store"}: ` +
+            ["cash", "rbl", "bank", "upi"].map((m) => `${m.toUpperCase()} ${formatINR(pending.newValues?.[m])}`).join(", ")}
+          className="inline-block rounded-full bg-amber-50 border border-amber-200 text-amber-700 px-2.5 py-1 text-[11px] font-semibold whitespace-nowrap"
+        >
+          Awaiting approval
+        </span>
+      );
+    }
+    return (
+      <button
+        type="button"
+        onClick={() => handleEditClick(transaction, index)}
+        className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#212121] border-b border-[#212121] pb-0.5 hover:text-[#F2572B] hover:border-[#F2572B] transition-colors cursor-pointer bg-transparent whitespace-nowrap"
+      >
+        <FiEdit2 size={12} />
+        <span>{canApprove ? "Edit" : "Request edit"}</span>
+      </button>
+    );
   };
 
   // Enter key to save transaction (only when editing)
@@ -1043,7 +1057,7 @@ const Datewisedaybook = () => {
     if (editingIndex !== null) {
       handleSave();
     }
-  }, editingIndex === null);
+  }, editingIndex === null || review !== null);
 
   return (
     <>
@@ -1179,7 +1193,7 @@ const Datewisedaybook = () => {
                           setMergedTransactions([]);
                           setMongoTransactions([]);
                           setPreOpen([]);
-                          setEditingIndex(null);
+                          cancelEdit();
                         }}
                         isSearchable
                         menuPortalTarget={document.body}
@@ -1527,7 +1541,7 @@ const Datewisedaybook = () => {
                                     <td className="px-3 py-2 text-gray-700 border-r border-gray-100 text-xs">{t.SubCategory}</td>
                                     <td className="px-3 py-2 text-gray-500 border-r border-gray-100 text-xs">{t.remark}</td>
                                     <td className="px-3 py-2 text-right text-gray-700 border-r border-gray-100 text-xs">
-                                      {isEditing ? (
+                                      {isEditing && canApprove ? (
                                         <input
                                           type="number"
                                           value={editedTransaction.securityAmount}
@@ -1625,25 +1639,7 @@ const Datewisedaybook = () => {
 
                                     {showAction && (
                                       <td rowSpan="2" className="print-hide px-3 py-2 text-center border-r border-gray-100 text-xs">
-                                        {isSyncing && editingIndex === index ? (
-                                          <span className="text-gray-400 text-xs">Syncing…</span>
-                                        ) : isEditing ? (
-                                          <button
-                                            onClick={handleSave}
-                                            className="bg-emerald-600 text-white px-3 py-1 rounded-none text-xs font-medium hover:bg-emerald-700"
-                                          >
-                                            Save
-                                          </button>
-                                        ) : (
-                                          <button
-                                            type="button"
-                                            onClick={() => handleEditClick(transaction, index)}
-                                            className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#212121] border-b border-[#212121] pb-0.5 hover:text-[#F2572B] hover:border-[#F2572B] transition-colors cursor-pointer bg-transparent"
-                                          >
-                                            <FiEdit2 size={12} />
-                                            <span>Edit</span>
-                                          </button>
-                                        )}
+                                        {editActionContent(transaction, index, isEditing)}
                                       </td>
                                     )}
                                   </tr>
@@ -1657,7 +1653,7 @@ const Datewisedaybook = () => {
                                     <td className="px-3 py-2 text-gray-700 border-r border-gray-100 text-xs">{t.SubCategory1}</td>
                                     <td className="px-3 py-2 text-gray-500 border-r border-gray-100 text-xs">{t.remark}</td>
                                     <td className="px-3 py-2 text-right text-gray-700 border-r border-gray-100 text-xs">
-                                      {isEditing ? (
+                                      {isEditing && canApprove ? (
                                         <input
                                           type="number"
                                           value={editedTransaction.Balance}
@@ -1784,25 +1780,7 @@ const Datewisedaybook = () => {
 
                                 {showAction && (
                                   <td className="print-hide px-3 py-2 text-center border-r border-gray-100 text-xs">
-                                    {isSyncing && editingIndex === index ? (
-                                      <span className="text-gray-400 text-xs">Syncing…</span>
-                                    ) : isEditing ? (
-                                      <button
-                                        onClick={handleSave}
-                                        className="bg-emerald-600 text-white px-3 py-1 rounded-none text-xs font-medium hover:bg-emerald-700"
-                                      >
-                                        Save
-                                      </button>
-                                    ) : (
-                                      <button
-                                        type="button"
-                                        onClick={() => handleEditClick(transaction, index)}
-                                        className="inline-flex items-center gap-1.5 text-[12px] font-medium text-[#212121] border-b border-[#212121] pb-0.5 hover:text-[#F2572B] hover:border-[#F2572B] transition-colors cursor-pointer bg-transparent"
-                                      >
-                                        <FiEdit2 size={12} />
-                                        <span>Edit</span>
-                                      </button>
-                                    )}
+                                    {editActionContent(transaction, index, isEditing)}
                                   </td>
                                 )}
                               </tr>
@@ -1874,6 +1852,15 @@ const Datewisedaybook = () => {
           </div>
         </div>
       </div>
+      {review && (
+        <TransactionEditReviewModal
+          key={`${review.id}-${JSON.stringify(review.after || {})}`}
+          review={review}
+          isApprover={canApprove}
+          onClose={() => setReview(null)}
+          onDone={handleReviewDone}
+        />
+      )}
       </>
     )
   }

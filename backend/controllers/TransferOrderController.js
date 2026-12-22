@@ -5,6 +5,7 @@ import ItemGroup from "../model/ItemGroup.js";
 import { updateMonthlyStockForTransfer } from "../utils/monthlyStockTracking.js";
 import { isWarehouseStore, sameStore, storeName } from "../utils/storeResolver.js";
 import { isAdminUserId } from "../utils/adminUsers.js";
+import { planTransferReceive } from "../utils/transferReceive.js";
 
 // Store names come only from the Store collection
 const normalizeWarehouseName = (warehouseName) => storeName(warehouseName);
@@ -2170,34 +2171,100 @@ export const receiveTransferOrder = async (req, res) => {
       });
     }
     
-    const items = transferOrder.items || [];
-    
+    const items = (transferOrder.items || []).map((item) => (item?.toObject ? item.toObject() : { ...item }));
+
+    // The receiving store's typed count per line (older screens send none → everything as sent)
+    const plan = planTransferReceive(items, req.body?.receivedItems);
+    if (plan.error) {
+      return res.status(plan.status || 400).json({ message: plan.error });
+    }
+
+    const receivedLines = items.map((item, i) => ({
+      ...item,
+      quantity: plan.lines[i].received,
+      sentQuantity: plan.lines[i].sent,
+    }));
+    const receivedBy = String(req.headers["x-user-name"] || modifiedBy || userId || "").trim();
+
+    // Mark it received in one step, only if nobody received or edited it since we read it.
+    // This stops a double click or a second device from adding the stock twice.
+    const claimFilter = { _id: transferOrder._id, status: "in_transit" };
+    if (transferOrder.updatedAt) claimFilter.updatedAt = transferOrder.updatedAt;
+    const receivedOrder = await TransferOrder.findOneAndUpdate(
+      claimFilter,
+      {
+        $set: {
+          status: "transferred",
+          items: receivedLines,
+          totalQuantityTransferred: plan.lines.reduce((sum, line) => sum + line.received, 0),
+          modifiedBy: receivedBy,
+          receivedBy,
+          receivedAt: new Date(),
+        },
+      },
+      { new: true }
+    );
+    if (!receivedOrder) {
+      return res.status(409).json({
+        message: "This transfer order was just received or changed by someone else. Reload the page.",
+      });
+    }
+
     console.log(`\n=== RECEIVING TRANSFER ORDER ${id} ===`);
     console.log(`Source: ${transferOrder.sourceWarehouse} -> Destination: ${transferOrder.destinationWarehouse}`);
-    console.log(`Items to transfer: ${items.length}`);
-    
-    // High-performance batch destination stock update
-    const stockUpdates = await batchAddDestinationStock(items, transferOrder.destinationWarehouse);
-    
-    console.log(`\nStock transfer summary:`);
-    const successCount = stockUpdates.filter(u => u.status === "success").length;
-    const failCount = stockUpdates.filter(u => u.status !== "success").length;
-    console.log(`  ✅ Successfully updated ${successCount} items in ${transferOrder.destinationWarehouse}`);
-    if (failCount > 0) {
-      console.log(`  ❌ Failed to update ${failCount} items`);
+    console.log(`Lines: ${items.length}`);
+
+    // What arrived goes into the receiving store
+    const stockUpdates = await batchAddDestinationStock(
+      receivedLines.filter((line) => line.quantity > 0),
+      transferOrder.destinationWarehouse
+    );
+
+    // What didn't arrive goes back to the sending store (its stock was taken at dispatch)
+    const returnedToSource = [];
+    for (const line of plan.lines) {
+      if (line.short <= 0) continue;
+      const item = items[line.index];
+      try {
+        const result = await restoreSourceStock(
+          item.itemId,
+          line.short,
+          transferOrder.sourceWarehouse,
+          item.itemName,
+          item.itemGroupId,
+          item.itemSku
+        );
+        returnedToSource.push({
+          itemName: item.itemName,
+          itemSku: item.itemSku || item.itemId,
+          quantity: line.short,
+          status: result.success ? "success" : "failed",
+          error: result.success ? undefined : result.message,
+        });
+      } catch (stockError) {
+        console.error(`Error returning short stock for ${item.itemName}:`, stockError);
+        returnedToSource.push({
+          itemName: item.itemName,
+          itemSku: item.itemSku || item.itemId,
+          quantity: line.short,
+          status: "error",
+          error: stockError.message,
+        });
+      }
     }
+
+    const failCount = stockUpdates.filter(u => u.status !== "success").length
+      + returnedToSource.filter(u => u.status !== "success").length;
+    console.log(`  ✅ ${stockUpdates.length - stockUpdates.filter(u => u.status !== "success").length} lines added to ${transferOrder.destinationWarehouse}`);
+    if (returnedToSource.length > 0) console.log(`  ↩️ ${returnedToSource.length} short lines returned to ${transferOrder.sourceWarehouse}`);
+    if (failCount > 0) console.log(`  ❌ ${failCount} stock updates failed`);
     console.log(`=== END RECEIVING TRANSFER ORDER ===\n`);
-    
-    // Update status to transferred
-    transferOrder.status = "transferred";
-    transferOrder.modifiedBy = modifiedBy || userId || "";
-    await transferOrder.save();
-    console.log(`✅ MongoDB transfer order received: ${transferOrder.transferOrderNumber} (ID: ${transferOrder._id})`);
-    
+
     res.status(200).json({
       message: "Transfer order received successfully",
-      transferOrder,
-      stockUpdates: stockUpdates // Include stock update details in response
+      transferOrder: receivedOrder,
+      stockUpdates,
+      returnedToSource,
     });
   } catch (error) {
     console.error("Error receiving transfer order:", error);

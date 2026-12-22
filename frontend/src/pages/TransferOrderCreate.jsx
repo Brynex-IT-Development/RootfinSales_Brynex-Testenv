@@ -9,6 +9,7 @@ import baseUrl from "../api/api";
 import { mapLocNameToWarehouse as mapWarehouse } from "../utils/warehouseMapping";
 import useSidebar from "../hooks/useSidebar";
 import { getActiveStores, getUserStoreName } from "../utils/storeService";
+import { rfConfirm } from "../components/RootfinModal";
 
 const Label = ({ children, required = false }) => (
   <span className={`text-xs font-semibold uppercase tracking-[0.18em] ${required ? "text-[#ef4444]" : "text-[#64748b]"}`}>
@@ -34,12 +35,15 @@ const Input = ({ placeholder = "", className = "", ...props }) => {
   );
 };
 
-// Warehouse Dropdown Component
-const WarehouseDropdown = ({ value, onChange, options, placeholder = "Select warehouse...", required = false }) => {
+// Keyboard: the box takes focus like a field. Enter moves on (Shift+Enter / ↑ / ← go back,
+// → moves on); ↓, Space or a letter opens the list; in the list ↑/↓ choose, Enter picks, Esc closes.
+const WarehouseDropdown = ({ value, onChange, options, placeholder = "Select warehouse...", triggerRef, onEnterNext, onEnterPrev }) => {
   const buttonRef = useRef(null);
   const dropdownRef = useRef(null);
+  const listRef = useRef(null);
   const [isOpen, setIsOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
+  const [highlight, setHighlight] = useState(0);
   const [dropdownPos, setDropdownPos] = useState({ top: 0, left: 0, width: 0 });
 
   const updatePos = () => {
@@ -57,10 +61,76 @@ const WarehouseDropdown = ({ value, onChange, options, placeholder = "Select war
     });
   };
 
+  const filterOptions = (term) => options.filter((opt) => opt.toLowerCase().includes(term.trim().toLowerCase()));
+  const filteredOptions = filterOptions(searchTerm);
+
+  const openList = (initialSearch = "") => {
+    updatePos();
+    setSearchTerm(initialSearch);
+    const current = filterOptions(initialSearch).indexOf(value);
+    setHighlight(initialSearch ? 0 : Math.max(0, current));
+    setIsOpen(true);
+  };
+
+  const closeList = (refocus = true) => {
+    setIsOpen(false);
+    setSearchTerm("");
+    if (refocus) setTimeout(() => buttonRef.current?.focus(), 0);
+  };
+
+  const pick = (option, moveOn) => {
+    onChange({ target: { value: option } });
+    setIsOpen(false);
+    setSearchTerm("");
+    setTimeout(() => {
+      if (moveOn && onEnterNext) onEnterNext();
+      else buttonRef.current?.focus();
+    }, 0);
+  };
+
   const toggleDropdown = (e) => {
     e.stopPropagation();
-    if (!isOpen) updatePos();
-    setIsOpen((p) => !p);
+    if (isOpen) closeList();
+    else openList();
+  };
+
+  const handleTriggerKeyDown = (e) => {
+    if (isOpen) return;
+    if (e.key === "Enter") {
+      e.preventDefault();
+      if (e.shiftKey) onEnterPrev?.();
+      else onEnterNext?.();
+    } else if (e.key === "ArrowDown" || e.key === " ") {
+      e.preventDefault();
+      openList();
+    } else if (e.key === "ArrowUp" || e.key === "ArrowLeft") {
+      e.preventDefault();
+      onEnterPrev?.();
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      onEnterNext?.();
+    } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      openList(e.key);
+    }
+  };
+
+  const handleSearchKeyDown = (e) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setHighlight((h) => Math.min(filteredOptions.length - 1, h + 1));
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setHighlight((h) => Math.max(0, h - 1));
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      const option = filteredOptions[highlight];
+      if (option) pick(option, !e.shiftKey);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      closeList();
+    }
   };
 
   useEffect(() => {
@@ -97,9 +167,11 @@ const WarehouseDropdown = ({ value, onChange, options, placeholder = "Select war
     };
   }, [isOpen]);
 
-  const filteredOptions = options.filter((opt) =>
-    opt.toLowerCase().includes(searchTerm.toLowerCase())
-  );
+  // Keep the highlighted option in view
+  useEffect(() => {
+    if (!isOpen) return;
+    listRef.current?.children[highlight]?.scrollIntoView({ block: "nearest" });
+  }, [isOpen, highlight]);
 
   const selectedLabel = value || placeholder;
 
@@ -120,40 +192,52 @@ const WarehouseDropdown = ({ value, onChange, options, placeholder = "Select war
           <input
             type="text"
             value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
+            onChange={(e) => {
+              setSearchTerm(e.target.value);
+              setHighlight(0);
+            }}
+            onKeyDown={handleSearchKeyDown}
+            onFocus={(e) => {
+              const end = e.target.value.length;
+              e.target.setSelectionRange(end, end);
+            }}
+            onBlur={(e) => {
+              const next = e.relatedTarget;
+              if (next && (dropdownRef.current?.contains(next) || next === buttonRef.current)) return;
+              setIsOpen(false);
+              setSearchTerm("");
+            }}
             placeholder="Search..."
+            data-warehouse-search
             className="h-7 w-full border-none bg-transparent text-[13px] text-[#212121] outline-none placeholder:text-[#A1A1AA]"
             onClick={(e) => e.stopPropagation()}
             autoFocus
           />
         </div>
-        <div className="py-1 max-h-[220px] overflow-y-auto rf-select__menu-list" style={{ scrollbarWidth: 'thin' }}>
+        <div ref={listRef} role="listbox" className="py-1 max-h-[220px] overflow-y-auto rf-select__menu-list" style={{ scrollbarWidth: 'thin' }}>
           {filteredOptions.length === 0 ? (
             <div className="px-3 py-2.5 text-[12px] text-[#7A7A7A] text-center">No options found</div>
           ) : (
-            filteredOptions.map((option) => {
+            filteredOptions.map((option, index) => {
               const isSelected = option === value;
               return (
                 <div
                   key={option}
-                  onMouseDown={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    onChange({ target: { value: option } });
-                    setIsOpen(false);
-                    setSearchTerm("");
-                  }}
+                  role="option"
+                  aria-selected={isSelected}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onMouseEnter={() => setHighlight(index)}
                   onClick={(e) => {
-                    e.preventDefault();
                     e.stopPropagation();
-                    onChange({ target: { value: option } });
-                    setIsOpen(false);
-                    setSearchTerm("");
+                    pick(option, false);
                   }}
-                  className={`px-3.5 py-2 text-[13px] cursor-pointer transition-colors ${isSelected
-                    ? "bg-[#F2572B] text-white font-medium"
-                    : "text-[#212121] hover:bg-[#FDE3D9] hover:text-[#F2572B]"
-                    }`}
+                  className={`px-3.5 py-2 text-[13px] cursor-pointer transition-colors ${
+                    index === highlight
+                      ? "bg-[#FDE3D9] text-[#C2410C] font-semibold"
+                      : isSelected
+                      ? "text-[#F2572B] font-semibold"
+                      : "text-[#212121]"
+                  }`}
                 >
                   {option}
                 </div>
@@ -168,20 +252,27 @@ const WarehouseDropdown = ({ value, onChange, options, placeholder = "Select war
   return (
     <>
       <div className="relative w-full">
-        <div
-          ref={buttonRef}
+        <button
+          type="button"
+          ref={(el) => {
+            buttonRef.current = el;
+            if (triggerRef) triggerRef.current = el;
+          }}
           onClick={toggleDropdown}
-          className={`w-full h-[42px] rounded-[10px] border bg-white text-[13px] transition-colors cursor-pointer pl-3.5 pr-2.5 flex items-center justify-between ${
+          onKeyDown={handleTriggerKeyDown}
+          aria-haspopup="listbox"
+          aria-expanded={isOpen}
+          className={`w-full h-[42px] rounded-[10px] border bg-white text-left text-[13px] transition-colors cursor-pointer pl-3.5 pr-2.5 flex items-center justify-between focus:outline-none focus:border-[#F2572B] focus:ring-2 focus:ring-[#F2572B]/15 ${
             isOpen ? "border-[#F2572B] ring-2 ring-[#F2572B]/15" : "border-[#E5E5E5] hover:border-[#D4D4D8]"
           }`}
         >
           <span className={`truncate pr-2 ${!value ? "text-[#A1A1AA]" : "text-[#212121] font-medium"}`}>
             {selectedLabel}
           </span>
-          <div className="flex items-center pl-2.5 border-l border-[#E5E5E5] h-[22px] shrink-0">
+          <span className="flex items-center pl-2.5 border-l border-[#E5E5E5] h-[22px] shrink-0">
             <ChevronDown size={15} className={`text-[#525252] transition-transform duration-200 ${isOpen ? "rotate-180" : ""}`} />
-          </div>
-        </div>
+          </span>
+        </button>
       </div>
       {typeof document !== "undefined" && document.body && createPortal(dropdownPortal, document.body)}
     </>
@@ -320,7 +411,10 @@ const ItemDropdown = ({
   orderId = null,
   requestedHint = "",
   requestedGroupId = null,
-  selectedItems = []
+  selectedItems = [],
+  inputRef,
+  registerApi,
+  onNavigate,
 }) => {
   const API_URL = baseUrl?.baseUrl?.replace(/\/$/, "") || "http://localhost:7000";
   const buttonRef = useRef(null);
@@ -342,6 +436,10 @@ const ItemDropdown = ({
   const [inputValue, setInputValue] = useState("");
   const [isProcessingBarcode, setIsProcessingBarcode] = useState(false);
   const autoSelectTimerRef = useRef(null);
+  // Keyboard: highlighted row in the list, and key times to tell a scanner from typing
+  const [highlight, setHighlight] = useState(0);
+  const listRef = useRef(null);
+  const keyTimesRef = useRef([]);
 
   // Filter items by warehouse (for transfer orders, show ALL items regardless of stock)
   const filterItemsByWarehouse = (itemsList, targetWarehouse) => {
@@ -701,14 +799,133 @@ const ItemDropdown = ({
     return result;
   }, [items, searchTerm, requestedHint, requestedGroupId, selectedItems]);
 
-  const handleSelectItem = (item) => {
-    console.log(`🎯 handleSelectItem called with:`, item);
+  // A scanner types a whole code in one burst (a few ms per key); people type far slower
+  const noteKey = (e) => {
+    if (e.key.length !== 1 || e.ctrlKey || e.metaKey || e.altKey) return;
+    const now = performance.now();
+    const times = keyTimesRef.current;
+    if (times.length && now - times[times.length - 1] > 300) times.length = 0;
+    times.push(now);
+  };
+  const typedByScanner = () => {
+    const times = keyTimesRef.current;
+    if (times.length < 3) return false;
+    return (times[times.length - 1] - times[0]) / (times.length - 1) <= 40;
+  };
+
+  // meta.moveOn: move the cursor on after the pick (default: only when the cursor is in this picker)
+  // meta.scanned: the item came from a barcode scan
+  const handleSelectItem = (item, meta = {}) => {
+    const active = document.activeElement;
+    const hadFocus = active === buttonRef.current || !!dropdownRef.current?.contains(active);
+    const scanned = meta.scanned ?? typedByScanner();
+    keyTimesRef.current = [];
+    if (autoSelectTimerRef.current) {
+      clearTimeout(autoSelectTimerRef.current);
+      autoSelectTimerRef.current = null;
+    }
     setSelectedItem(item);
-    onChange(item);
+    onChange(item, { moveOn: meta.moveOn ?? hadFocus, scanned });
     setIsOpen(false);
     setSearchTerm("");
     setInputValue("");
   };
+
+  const closeList = () => {
+    setIsOpen(false);
+    setSearchTerm("");
+    setInputValue("");
+    keyTimesRef.current = [];
+    setTimeout(() => buttonRef.current?.focus(), 0);
+  };
+
+  const openListWith = (text) => {
+    updatePos();
+    setInputValue(text);
+    setSearchTerm(text);
+    setIsOpen(true);
+  };
+
+  // Enter while the list is open: an exact SKU (scanned code) first, else the highlighted item,
+  // else look the code up on the server
+  const pickFromList = async () => {
+    if (isProcessingBarcode) return;
+    const code = (searchTerm || inputValue).trim();
+    const scanned = typedByScanner();
+    if (code.length >= 3) {
+      const exact = items.find((item) => item.sku && item.sku.toLowerCase() === code.toLowerCase());
+      if (exact) {
+        if (isItemAlreadySelected(exact, selectedItems)) {
+          alert(`Item "${exact.itemName}" (${exact.sku}) is already selected in another row.`);
+          closeList();
+          return;
+        }
+        handleSelectItem(exact, { scanned });
+        return;
+      }
+    }
+    const option = filteredItems[highlight];
+    if (option) {
+      handleSelectItem(option, { scanned });
+      return;
+    }
+    if (code.length >= 3) {
+      setIsProcessingBarcode(true);
+      await handleBarcodeScanned(code, scanned);
+      setTimeout(() => setIsProcessingBarcode(false), 300);
+    }
+  };
+
+  const moveHighlight = (step) => {
+    if (!filteredItems.length) return;
+    const next = Math.max(0, Math.min(filteredItems.length - 1, highlight + step));
+    if (next >= displayedCount) setDisplayedCount((count) => count + ITEMS_PER_PAGE);
+    setHighlight(next);
+  };
+
+  // Keys while the list is open (in the row box or the list's search box)
+  const handleListKeyDown = (e) => {
+    noteKey(e);
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      moveHighlight(e.key === "ArrowDown" ? 1 : -1);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      e.stopPropagation();
+      pickFromList();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      closeList();
+    } else if (e.key === "Tab") {
+      e.preventDefault();
+      closeList();
+    }
+  };
+
+  // Used by the page: a code scanned into a quantity box is sent to the next empty row
+  const pickByCode = (raw) => {
+    const code = String(raw || "").trim();
+    if (!code) return;
+    const exact = items.find((item) => item.sku && item.sku.toLowerCase() === code.toLowerCase());
+    if (exact) {
+      if (isItemAlreadySelected(exact, selectedItems)) {
+        alert(`Item "${exact.itemName}" (${exact.sku}) is already selected in another row.`);
+        return;
+      }
+      handleSelectItem(exact, { scanned: true, moveOn: true });
+    } else if (items.length === 0) {
+      handleBarcodeScanned(code, true);
+    } else {
+      openListWith(code);
+    }
+  };
+
+  useEffect(() => {
+    if (!registerApi) return;
+    registerApi({ pickByCode });
+    return () => registerApi(null);
+  });
 
   // Auto-select when only one item matches (for barcode scanning)
   useEffect(() => {
@@ -733,10 +950,17 @@ const ItemDropdown = ({
     }
   }, [isOpen, searchTerm, filteredItems, isProcessingBarcode]);
 
-  // Reset pagination when search term changes
+  // Reset pagination and the highlight when the search changes or the list opens
   useEffect(() => {
     setDisplayedCount(ITEMS_PER_PAGE);
-  }, [searchTerm]);
+    setHighlight(0);
+  }, [searchTerm, isOpen]);
+
+  // Keep the highlighted item in view
+  useEffect(() => {
+    if (!isOpen) return;
+    listRef.current?.querySelector(`[data-item-index="${highlight}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [isOpen, highlight]);
 
   // Debug: Log when filteredItems or displayedCount changes
   useEffect(() => {
@@ -766,7 +990,21 @@ const ItemDropdown = ({
             type="text"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
+            onKeyDown={handleListKeyDown}
+            onFocus={(e) => {
+              const end = e.target.value.length;
+              e.target.setSelectionRange(end, end);
+            }}
+            onBlur={(e) => {
+              // Close when the cursor moves to another box (clicks outside are handled on mousedown)
+              const next = e.relatedTarget;
+              if (!next || next === buttonRef.current || dropdownRef.current?.contains(next)) return;
+              setIsOpen(false);
+              setSearchTerm("");
+              setInputValue("");
+            }}
             placeholder={requestedHint ? `Search in "${requestedHint}" or all items...` : "Search items..."}
+            data-item-search
             className="h-8 w-full border-none bg-transparent text-sm text-[#111827] outline-none placeholder:text-[#9ca3af]"
             onClick={(e) => e.stopPropagation()}
             onMouseDown={(e) => e.stopPropagation()}
@@ -784,6 +1022,7 @@ const ItemDropdown = ({
 
         {/* List of items */}
         <div
+          ref={listRef}
           className="py-1 overflow-y-auto overflow-x-hidden flex-1"
           style={{
             scrollbarWidth: 'thin',
@@ -803,7 +1042,7 @@ const ItemDropdown = ({
           ) : (
             <>
               {/* Render paginated items */}
-              {filteredItems.slice(0, displayedCount).map((item) => {
+              {filteredItems.slice(0, displayedCount).map((item, index) => {
                 try {
                   const isSelected = selectedItem && (
                     (selectedItem._id && selectedItem._id === item._id) ||
@@ -818,21 +1057,26 @@ const ItemDropdown = ({
                   return (
                     <div
                       key={item._id || item.sku || item.itemName || Math.random()}
+                      data-item-index={index}
+                      aria-selected={index === highlight}
+                      onMouseEnter={() => setHighlight(index)}
                       onMouseDown={(e) => {
                         e.preventDefault();
                         e.stopPropagation();
-                        handleSelectItem(item);
+                        handleSelectItem(item, { scanned: false });
                       }}
                       onClick={(e) => {
                         e.preventDefault();
                         e.stopPropagation();
-                        handleSelectItem(item);
+                        handleSelectItem(item, { scanned: false });
                       }}
-                      className={`px-3 py-2.5 cursor-pointer transition-colors border-b border-[#f3f4f6] last:border-b-0 ${isSelected
+                      className={`px-3 py-2.5 cursor-pointer transition-colors border-b border-[#f3f4f6] last:border-b-0 ${index === highlight
+                        ? "bg-[#FDE3D9]"
+                        : isSelected
                         ? "bg-[#eff6ff] text-[#1e40af]"
                         : isMatchReq
-                          ? "bg-[#FEF3EE] hover:bg-[#FDE3D9]"
-                          : "hover:bg-[#f9fafb]"
+                          ? "bg-[#FEF3EE]"
+                          : ""
                         }`}
                     >
                       <div className="flex items-start justify-between gap-3">
@@ -986,82 +1230,36 @@ const ItemDropdown = ({
     }
   };
 
-  const handleKeyDown = async (e) => {
-    // Handle Enter key - select first item from filtered results
-    if (e.key === 'Enter') {
+  // Keys in the row's item box. With the list open: ↑/↓ choose, Enter picks, Esc closes.
+  // With it closed: Enter opens the list on an empty row (never moves on without an item) and
+  // goes to the quantity once an item is chosen; ↑/↓ and Shift+Enter move between rows, and
+  // typing over a chosen item opens the list to change it.
+  const handleKeyDown = (e) => {
+    if (isOpen) {
+      handleListKeyDown(e);
+      return;
+    }
+    noteKey(e);
+    if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       e.stopPropagation();
-
-      console.log(`🔑 ENTER KEY PRESSED`);
-      console.log(`   Input value: "${inputValue}"`);
-      console.log(`   Is processing barcode: ${isProcessingBarcode}`);
-
-      // If we're already processing a barcode, ignore this Enter
-      if (isProcessingBarcode) {
-        console.log(`⏳ Already processing barcode, ignoring Enter`);
-        return;
-      }
-
-      const scannedCode = inputValue.trim();
-      console.log(`📱 Enter pressed with value: "${scannedCode}"`);
-
-      // If input is empty, don't do anything
-      if (!scannedCode || scannedCode.length < 3) {
-        console.log(`⚠️ Input too short, ignoring Enter`);
-        return;
-      }
-
-      setIsProcessingBarcode(true);
-
-      console.log(`🔍 Searching for item with code: "${scannedCode}"`);
-      console.log(`   Available items: ${items.length}`);
-
-      // First, try to find exact SKU match
-      const exactMatch = items.find(item =>
-        item.sku && item.sku.toLowerCase() === scannedCode.toLowerCase()
-      );
-
-      if (exactMatch) {
-        if (isItemAlreadySelected(exactMatch, selectedItems)) {
-          alert(`Item "${exactMatch.itemName}" (${exactMatch.sku}) is already selected in another row.`);
-          setInputValue("");
-          setSearchTerm("");
-          setIsOpen(false);
-          setIsProcessingBarcode(false);
-          return;
-        }
-        console.log(`✅ ENTER - Exact SKU match found:`, exactMatch);
-        handleSelectItem(exactMatch);
-        setTimeout(() => setIsProcessingBarcode(false), 300);
-        return;
-      }
-
-      console.log(`   No exact match, trying filtered items...`);
-
-      // Then try first item in filtered results
-      if (filteredItems && filteredItems.length > 0) {
-        const firstMatch = filteredItems[0];
-        console.log(`✅ ENTER - Selecting first match from dropdown:`, firstMatch);
-
-        // Call the item select handler
-        handleSelectItem(firstMatch);
-        setTimeout(() => setIsProcessingBarcode(false), 300);
-        return;
-      }
-
-      console.log(`   No filtered items, searching via API...`);
-
-      // If no dropdown results, search via API
-      console.log(`🔍 No dropdown results, searching via API: ${scannedCode}`);
-      await handleBarcodeScanned(scannedCode);
-      setTimeout(() => setIsProcessingBarcode(false), 300);
-
-      return;
+      if (selectedItem) onNavigate?.("qty");
+      else if (inputValue.trim().length >= 3) pickFromList();
+      else openListWith(inputValue);
+    } else if (e.key === "ArrowUp" || (e.key === "Enter" && e.shiftKey)) {
+      e.preventDefault();
+      onNavigate?.("up");
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      onNavigate?.("down");
+    } else if (selectedItem && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      openListWith(e.key);
     }
   };
 
   // Handle barcode scanning for this specific row
-  const handleBarcodeScanned = async (scannedSku) => {
+  const handleBarcodeScanned = async (scannedSku, scanned = false) => {
     console.log(`🔍 Processing scanned SKU in row ${rowId}: "${scannedSku}"`);
 
     try {
@@ -1095,17 +1293,8 @@ const ItemDropdown = ({
             warehouseStocks: foundItem.warehouseStocks || [],
           };
 
-          console.log(`✅ Found item, calling onChange with:`, itemObj);
-
-          // Call onChange to populate the row - this triggers handleItemSelect
-          onChange(itemObj);
-
-          // Close dropdown and clear input
-          setIsOpen(false);
-          setInputValue("");
-          setSearchTerm("");
-          setSelectedItem(itemObj);
-
+          // Populate the row (handleItemSelect), close the list and clear the box
+          handleSelectItem(itemObj, { scanned });
           return;
         }
       }
@@ -1136,7 +1325,10 @@ const ItemDropdown = ({
     <>
       <div className="relative w-full overflow-visible m-0 p-0">
         <input
-          ref={buttonRef}
+          ref={(el) => {
+            buttonRef.current = el;
+            inputRef?.(el);
+          }}
           onClick={toggleDropdown}
           onChange={handleInputChange}
           onKeyDown={handleKeyDown}
@@ -1255,6 +1447,23 @@ const TransferOrderCreate = () => {
   const bulkScanBufferRef = useRef("");
   const bulkScanTimeoutRef = useRef(null);
 
+  // Keyboard navigation
+  const orderNumberRef = useRef(null);
+  const dateRef = useRef(null);
+  const sourceButtonRef = useRef(null);
+  const destButtonRef = useRef(null);
+  const descriptionRef = useRef(null);
+  const cancelButtonRef = useRef(null);
+  const draftButtonRef = useRef(null);
+  const completeButtonRef = useRef(null);
+  const initiateButtonRef = useRef(null);
+  const itemInputsRef = useRef({}); // row id -> item box
+  const qtyInputsRef = useRef({}); // row id -> quantity box
+  const pickerApisRef = useRef({}); // row id -> { pickByCode }
+  const pendingFocusRef = useRef(null); // { rowId, field: "item" | "qty", code? } applied after render
+  const [focusTick, setFocusTick] = useState(0);
+  const qtyBurstRef = useRef({ rowId: null, times: [], text: "", before: "" });
+
   // Warehouse options come from the backend store list
   const warehouseOptions = getActiveStores().map((st) => st.locName).filter(Boolean);
 
@@ -1292,6 +1501,7 @@ const TransferOrderCreate = () => {
               orderNumber: data.storeOrderNumber || "",
               storeOrderId: data.storeOrderId || "",
               requestedItems: requestedList,
+              requirementNotes: (data.requirementNotes || "").trim(),
             });
           }
 
@@ -1351,7 +1561,7 @@ const TransferOrderCreate = () => {
           const data = await response.json();
 
           setTransferOrderNumber(data.transferOrderNumber || "");
-          setDate(data.date ? new Date(data.date).toISOString().split('T')[0] : date);
+          if (data.date) setDate(new Date(data.date).toISOString().split('T')[0]);
           setReason(data.reason || "");
           setSourceWarehouse(data.sourceWarehouse || "");
           setDestinationWarehouse(data.destinationWarehouse || "");
@@ -1388,7 +1598,7 @@ const TransferOrderCreate = () => {
       };
       loadTransferOrder();
     }
-  }, [isEditMode, id, API_URL, navigate, date]);
+  }, [isEditMode, id, API_URL, navigate]);
 
   // Clear selected items when source warehouse changes (only in create mode when user actually modifies source warehouse)
   const prevSourceWarehouseStateRef = useRef(sourceWarehouse);
@@ -1429,8 +1639,9 @@ const TransferOrderCreate = () => {
     }
   }, [sourceWarehouse, destinationWarehouse]);
 
-  // Handle item selection
-  const handleItemSelect = (rowId, item) => {
+  // Handle item selection. meta.moveOn: move the cursor on (to the quantity, or after a scan
+  // to the next empty row so the next item can be scanned straight away)
+  const handleItemSelect = (rowId, item, meta = {}) => {
     console.log(`🎯 handleItemSelect called for row ${rowId} with item:`, item);
     if (!item) return;
 
@@ -1449,7 +1660,13 @@ const TransferOrderCreate = () => {
 
     if (isDuplicate) {
       alert(`Item "${item.itemName || item.name}" (${item.sku || ''}) is already selected in another row.`);
+      if (meta.moveOn) focusItemBox(rowId);
       return;
+    }
+
+    if (meta.moveOn) {
+      if (meta.scanned) goToNextEmptyRow(rowId);
+      else queueFocus({ rowId, field: "qty" });
     }
 
     const srcStock = sourceWarehouse ? getStockOnHand(item, sourceWarehouse) : 0;
@@ -1565,6 +1782,249 @@ const TransferOrderCreate = () => {
       setTableRows(tableRows.filter(row => row.id !== rowId));
     }
   };
+
+  // ── Keyboard navigation ──
+  // Order: order no. → date → source (admin) → destination → description → item rows → Initiate
+  const blankRow = (rowId) => ({
+    id: rowId,
+    item: null,
+    itemId: null,
+    itemGroupId: null,
+    itemName: "",
+    itemSku: "",
+    sourceQuantity: 0,
+    destQuantity: 0,
+    quantity: ""
+  });
+
+  // Focus a row's box once it has rendered (rows can be added in the same step)
+  const queueFocus = (target) => {
+    pendingFocusRef.current = target;
+    setFocusTick((tick) => tick + 1);
+  };
+
+  useEffect(() => {
+    const pending = pendingFocusRef.current;
+    if (!pending) return;
+    const el = pending.field === "qty" ? qtyInputsRef.current[pending.rowId] : itemInputsRef.current[pending.rowId];
+    if (!el) return;
+    pendingFocusRef.current = null;
+    el.focus();
+    if (pending.field === "qty") el.select();
+    if (pending.code) pickerApisRef.current[pending.rowId]?.pickByCode(pending.code);
+  }, [tableRows, focusTick]);
+
+  const focusItemBox = (rowId) => itemInputsRef.current[rowId]?.focus();
+
+  const focusQtyBox = (rowId) => {
+    const el = qtyInputsRef.current[rowId];
+    if (!el) return;
+    el.focus();
+    el.select();
+  };
+
+  // The next row below with no item, or a new row; `code` is a barcode to look up there
+  const goToNextEmptyRow = (rowId, code) => {
+    setTableRows((rows) => {
+      const index = rows.findIndex((row) => row.id === rowId);
+      const target = rows.slice(index + 1).find((row) => !row.item);
+      if (target) {
+        pendingFocusRef.current = { rowId: target.id, field: "item", code };
+        return rows;
+      }
+      const newId = Math.max(...rows.map((row) => row.id), 0) + 1;
+      pendingFocusRef.current = { rowId: newId, field: "item", code };
+      return [...rows, blankRow(newId)];
+    });
+    setFocusTick((tick) => tick + 1);
+  };
+
+  // Initiate Transfer, or Save as Draft while Initiate can't be used yet
+  const focusSubmit = () => {
+    const target = [initiateButtonRef.current, draftButtonRef.current].find((b) => b && !b.disabled);
+    target?.focus();
+  };
+
+  const fieldOrder = () => [
+    orderNumberRef.current,
+    dateRef.current,
+    isAdmin ? sourceButtonRef.current : null,
+    destButtonRef.current,
+    descriptionRef.current,
+    itemInputsRef.current[tableRows[0]?.id],
+  ].filter(Boolean);
+
+  const focusField = (el) => {
+    if (!el) return;
+    el.focus();
+    if (el.tagName === "TEXTAREA") {
+      const end = el.value.length;
+      el.setSelectionRange(end, end);
+    } else if (el.tagName === "INPUT" && el.type === "text" && el !== itemInputsRef.current[tableRows[0]?.id]) {
+      el.select();
+    }
+  };
+
+  const moveFrom = (el, step) => {
+    const list = fieldOrder();
+    const index = list.indexOf(el);
+    if (index === -1) return;
+    focusField(list[index + step]);
+  };
+
+  // Order number: Enter / ↓ / → (at the end) move on; an empty number is filled first, like Auto
+  const handleOrderNumberKeyDown = (e) => {
+    const el = e.target;
+    if (e.key === "Enter" || e.key === "ArrowDown") {
+      e.preventDefault();
+      if (e.key === "Enter" && e.shiftKey) return;
+      if (!transferOrderNumber.trim()) setTransferOrderNumber(`TO-${Math.floor(Math.random() * 9000 + 1000)}`);
+      moveFrom(el, 1);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+    } else if (e.key === "ArrowRight") {
+      const { value, selectionStart, selectionEnd } = el;
+      if (selectionStart === selectionEnd && selectionEnd === value.length) {
+        e.preventDefault();
+        moveFrom(el, 1);
+      }
+    }
+  };
+
+  // Date: Enter / Shift+Enter (the arrow keys still change the day, month or year)
+  const handleDateKeyDown = (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      moveFrom(e.target, e.shiftKey ? -1 : 1);
+    }
+  };
+
+  // Description: Enter is a new line. Enter on an empty box or an empty last line, or ↓ on the
+  // last line, goes to the items; ↑ on the first line or Shift+Enter goes back.
+  const handleDescriptionKeyDown = (e) => {
+    const box = e.target;
+    const { value, selectionStart, selectionEnd } = box;
+    const noSelection = selectionStart === selectionEnd;
+    if (e.key === "Enter" && e.shiftKey) {
+      e.preventDefault();
+      moveFrom(box, -1);
+    } else if (e.key === "Enter") {
+      if (!value.trim()) {
+        e.preventDefault();
+        if (value) setReason("");
+        moveFrom(box, 1);
+      } else if (noSelection && selectionStart === value.length && /\n[ \t]*$/.test(value)) {
+        e.preventDefault();
+        setReason(value.replace(/\s+$/, ""));
+        moveFrom(box, 1);
+      }
+    } else if (e.key === "ArrowUp" && noSelection && !value.slice(0, selectionStart).includes("\n")) {
+      e.preventDefault();
+      moveFrom(box, -1);
+    } else if (e.key === "ArrowDown" && noSelection && !value.slice(selectionEnd).includes("\n")) {
+      e.preventDefault();
+      moveFrom(box, 1);
+    }
+  };
+
+  // From a row's item box (list closed)
+  const handleItemNavigate = (rowId, direction) => {
+    const index = tableRows.findIndex((row) => row.id === rowId);
+    const prev = tableRows[index - 1];
+    const next = tableRows[index + 1];
+    if (direction === "qty") focusQtyBox(rowId);
+    else if (direction === "up") prev ? focusItemBox(prev.id) : focusField(descriptionRef.current);
+    else if (direction === "down") next ? focusItemBox(next.id) : focusSubmit();
+  };
+
+  // Quantity: Enter goes to the next empty row (a new one if needed), Shift+Enter back to the item,
+  // ↑/↓ to the quantity above / below. A barcode scanned in here by mistake is put back and the
+  // item is added on the next empty row instead.
+  const handleQtyKeyDown = (e, row) => {
+    const burst = qtyBurstRef.current;
+    if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const now = performance.now();
+      const last = burst.times[burst.times.length - 1];
+      if (burst.rowId !== row.id || last === undefined || now - last > 100) {
+        qtyBurstRef.current = { rowId: row.id, times: [now], text: e.key, before: row.quantity };
+      } else {
+        burst.times.push(now);
+        burst.text += e.key;
+      }
+      return;
+    }
+
+    const index = tableRows.findIndex((r) => r.id === row.id);
+    if (e.key === "Enter") {
+      e.preventDefault();
+      const now = performance.now();
+      const { times, text, before } = burst;
+      const scanned = burst.rowId === row.id && text.length >= 4 && now - times[times.length - 1] < 100 &&
+        (times[times.length - 1] - times[0]) / (times.length - 1) <= 40;
+      qtyBurstRef.current = { rowId: null, times: [], text: "", before: "" };
+      if (scanned) {
+        handleQuantityChange(row.id, before ?? "");
+        goToNextEmptyRow(row.id, text);
+      } else if (e.shiftKey || !row.item) {
+        focusItemBox(row.id);
+      } else {
+        goToNextEmptyRow(row.id);
+      }
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      const next = tableRows[index + 1];
+      next ? focusQtyBox(next.id) : focusSubmit();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      const prev = tableRows[index - 1];
+      prev ? focusQtyBox(prev.id) : focusField(descriptionRef.current);
+    }
+  };
+
+  // Initiate / Complete pressed from the keyboard (Enter or Space) ask first, so a stray Enter
+  // can't move stock. Mouse clicks go straight through as before.
+  const handleTransferButton = async (e, status) => {
+    const lines = tableRows.filter((row) => row.itemName && parseFloat(row.quantity) > 0);
+    if (e.detail === 0 && lines.length > 0) {
+      const units = lines.reduce((sum, row) => sum + (parseFloat(row.quantity) || 0), 0);
+      const complete = status === "transferred";
+      const ok = await rfConfirm({
+        title: complete ? "Complete transfer?" : "Initiate transfer?",
+        description: `${lines.length} item${lines.length === 1 ? "" : "s"} (${units} unit${units === 1 ? "" : "s"}) from ${sourceWarehouse || "—"} to ${destinationWarehouse || "—"}.`,
+        confirmLabel: complete ? "Complete Transfer" : "Initiate Transfer",
+        variant: "primary",
+      });
+      if (!ok) return;
+    }
+    handleSave(status);
+  };
+
+  // Header buttons: ←/→ between them; ↑, ↓ or Shift+Enter back to the last row
+  const handleButtonKeyDown = (e) => {
+    const buttons = [cancelButtonRef.current, draftButtonRef.current, completeButtonRef.current, initiateButtonRef.current]
+      .filter((b) => b && !b.disabled);
+    const index = buttons.indexOf(e.currentTarget);
+    if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+      e.preventDefault();
+      buttons[index + (e.key === "ArrowRight" ? 1 : -1)]?.focus();
+    } else if (e.key === "ArrowUp" || e.key === "ArrowDown" || (e.key === "Enter" && e.shiftKey)) {
+      e.preventDefault();
+      focusItemBox(tableRows[tableRows.length - 1]?.id);
+    }
+  };
+
+  // The cursor starts in the order number (or the first item when the number is already there)
+  useEffect(() => {
+    if (loading) return;
+    const timer = setTimeout(() => {
+      const active = document.activeElement;
+      if (active && active !== document.body) return;
+      if (!orderNumberRef.current?.value) focusField(orderNumberRef.current);
+      else focusItemBox(tableRows[0]?.id);
+    }, 0);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loading]);
 
   // Bulk Add Items functions
   const fetchBulkItems = async () => {
@@ -1942,7 +2402,9 @@ const TransferOrderCreate = () => {
           <div className="flex flex-wrap items-center gap-2.5">
             {/* Cancel */}
             <button
+              ref={cancelButtonRef}
               type="button"
+              onKeyDown={handleButtonKeyDown}
               onClick={() => navigate("/inventory/transfer-orders")}
               disabled={saving}
               className="rf-btn-cancel !h-[38px] !px-4 !text-[13px] disabled:opacity-50"
@@ -1951,7 +2413,9 @@ const TransferOrderCreate = () => {
             </button>
             {/* Save as Draft */}
             <button
+              ref={draftButtonRef}
               type="button"
+              onKeyDown={handleButtonKeyDown}
               onClick={() => handleSave("draft")}
               disabled={saving}
               className="h-[38px] px-4 rounded-[10px] border border-[#E5E5E5] bg-white hover:bg-[#FAFAFA] text-[#212121] text-[13px] font-medium inline-flex items-center gap-2 disabled:opacity-50 cursor-pointer transition-colors"
@@ -1962,8 +2426,11 @@ const TransferOrderCreate = () => {
             {/* Complete Transfer (admin only) */}
             {isAdmin && (
               <button
+                ref={completeButtonRef}
                 type="button"
-                onClick={() => handleSave("transferred")}
+                onKeyDown={handleButtonKeyDown}
+                onClick={(e) => handleTransferButton(e, "transferred")}
+                data-confirms-itself="true"
                 disabled={saving || !transferOrderNumber || !date || !sourceWarehouse || !destinationWarehouse || hasInsufficientStock()}
                 className="h-[38px] px-4 rounded-[10px] border border-[#E5E5E5] bg-white hover:bg-[#FAFAFA] text-[#212121] text-[13px] font-medium disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer transition-colors"
                 title={hasInsufficientStock() ? "Transfer quantity exceeds source stock" : ""}
@@ -1973,8 +2440,11 @@ const TransferOrderCreate = () => {
             )}
             {/* Initiate Transfer */}
             <button
+              ref={initiateButtonRef}
               type="button"
-              onClick={() => handleSave("in_transit")}
+              onKeyDown={handleButtonKeyDown}
+              onClick={(e) => handleTransferButton(e, "in_transit")}
+              data-confirms-itself="true"
               disabled={saving || !transferOrderNumber || !date || !sourceWarehouse || !destinationWarehouse || hasInsufficientStock()}
               className="rf-btn-primary !h-[38px] !px-5 !text-[13px] disabled:opacity-50 disabled:cursor-not-allowed"
               title={hasInsufficientStock() ? "Transfer quantity exceeds source stock" : ""}
@@ -1997,7 +2467,9 @@ const TransferOrderCreate = () => {
                 </label>
                 <div className="flex items-center h-[42px] border border-[#E5E5E5] rounded-[10px] pl-3.5 pr-1.5 bg-white focus-within:ring-2 focus-within:ring-[#F2572B]/15 focus-within:border-[#F2572B] transition-colors">
                   <input
+                    ref={orderNumberRef}
                     value={transferOrderNumber}
+                    onKeyDown={handleOrderNumberKeyDown}
                     onChange={(e) => setTransferOrderNumber(e.target.value)}
                     placeholder="Enter order reference"
                     className="flex-1 h-full text-[13px] text-[#212121] placeholder:text-[#A1A1AA] border-0 outline-none bg-transparent min-w-0"
@@ -2018,8 +2490,10 @@ const TransferOrderCreate = () => {
                   Date <span className="text-[#EF4444]">*</span>
                 </label>
                 <input
+                  ref={dateRef}
                   type="date"
                   value={date}
+                  onKeyDown={handleDateKeyDown}
                   onChange={(e) => setDate(e.target.value)}
                   className="rf-input !h-[42px] cursor-pointer"
                 />
@@ -2043,7 +2517,9 @@ const TransferOrderCreate = () => {
                     onChange={(e) => setSourceWarehouse(e.target.value)}
                     options={warehouseOptions}
                     placeholder="Select Source Warehouse"
-                    required
+                    triggerRef={sourceButtonRef}
+                    onEnterNext={() => moveFrom(sourceButtonRef.current, 1)}
+                    onEnterPrev={() => moveFrom(sourceButtonRef.current, -1)}
                   />
                 )}
               </div>
@@ -2073,7 +2549,9 @@ const TransferOrderCreate = () => {
                   onChange={(e) => setDestinationWarehouse(e.target.value)}
                   options={warehouseOptions}
                   placeholder="Select Destination Warehouse"
-                  required
+                  triggerRef={destButtonRef}
+                  onEnterNext={() => moveFrom(destButtonRef.current, 1)}
+                  onEnterPrev={() => moveFrom(destButtonRef.current, -1)}
                 />
               </div>
             </div>
@@ -2082,8 +2560,10 @@ const TransferOrderCreate = () => {
             <div>
               <label className="rf-field-label">Description</label>
               <textarea
+                ref={descriptionRef}
                 rows={4}
                 value={reason}
+                onKeyDown={handleDescriptionKeyDown}
                 onChange={(e) => setReason(e.target.value)}
                 placeholder="Describe the transfer reason"
                 maxLength={500}
@@ -2094,29 +2574,31 @@ const TransferOrderCreate = () => {
           </div>
 
           {/* ── Store Order Request Banner ── */}
-          {storeOrderPrefillInfo && (
-            <div className="mb-5 rounded-[12px] border border-[#FCCAB9] bg-[#FEF3EE] p-4 flex flex-col md:flex-row md:items-center justify-between gap-3">
+          {storeOrderPrefillInfo && (storeOrderPrefillInfo.requirementNotes || (storeOrderPrefillInfo.requestedItems || []).length > 0) && (
+            <div className="mb-5 rounded-[12px] border border-[#FCCAB9] bg-[#FEF3EE] p-4 space-y-3">
               <div className="flex items-center gap-3">
                 <div className="w-9 h-9 rounded-[10px] bg-[#F2572B] text-white flex items-center justify-center shrink-0">
                   <Package size={18} />
                 </div>
-                <div>
-                  <div className="text-[12px] font-bold uppercase tracking-wider text-[#F2572B]">
-                    Store Order {storeOrderPrefillInfo.orderNumber ? `#${storeOrderPrefillInfo.orderNumber}` : ''} Requested Groups
-                  </div>
-                  <div className="text-[12px] text-[#525252] mt-0.5">
-                    Select the specific item/variant from each requested group below:
-                  </div>
+                <div className="text-[12px] font-bold uppercase tracking-wider text-[#F2572B]">
+                  Store Order {storeOrderPrefillInfo.orderNumber ? `#${storeOrderPrefillInfo.orderNumber}` : ''} {storeOrderPrefillInfo.requirementNotes ? "Requirement" : "Requested Groups"}
                 </div>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                {(storeOrderPrefillInfo.requestedItems || []).map((req, idx) => (
-                  <span key={idx} className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[12px] font-medium bg-white text-[#B23614] border border-[#F9A88E]">
-                    <span className="font-semibold">{req.itemName || "Item Group"}</span>
-                    <span className="text-[#F2572B] bg-[#FDE3D9] px-1.5 py-0.5 rounded font-bold">Qty: {req.quantity || 1}</span>
-                  </span>
-                ))}
-              </div>
+              {storeOrderPrefillInfo.requirementNotes && (
+                <p className="rounded-[10px] bg-white border border-[#F9D3C4] p-3.5 text-[13px] leading-6 text-[#212121] whitespace-pre-wrap break-words max-h-64 overflow-y-auto">
+                  {storeOrderPrefillInfo.requirementNotes}
+                </p>
+              )}
+              {(storeOrderPrefillInfo.requestedItems || []).length > 0 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  {storeOrderPrefillInfo.requestedItems.map((req, idx) => (
+                    <span key={idx} className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-[12px] font-medium bg-white text-[#B23614] border border-[#F9A88E]">
+                      <span className="font-semibold">{req.itemName || "Item Group"}</span>
+                      <span className="text-[#F2572B] bg-[#FDE3D9] px-1.5 py-0.5 rounded font-bold">Qty: {req.quantity || 1}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -2153,7 +2635,16 @@ const TransferOrderCreate = () => {
                         <ItemDropdown
                           rowId={row.id}
                           value={row.item}
-                          onChange={(item) => handleItemSelect(row.id, item)}
+                          onChange={(item, meta) => handleItemSelect(row.id, item, meta)}
+                          inputRef={(el) => {
+                            if (el) itemInputsRef.current[row.id] = el;
+                            else delete itemInputsRef.current[row.id];
+                          }}
+                          registerApi={(api) => {
+                            if (api) pickerApisRef.current[row.id] = api;
+                            else delete pickerApisRef.current[row.id];
+                          }}
+                          onNavigate={(direction) => handleItemNavigate(row.id, direction)}
                           sourceWarehouse={sourceWarehouse}
                           destinationWarehouse={destinationWarehouse}
                           onSourceStockFetched={handleSourceStockFetched(row.id)}
@@ -2210,8 +2701,13 @@ const TransferOrderCreate = () => {
                       <div>
                         <div className="flex items-center gap-2">
                           <input
+                            ref={(el) => {
+                              if (el) qtyInputsRef.current[row.id] = el;
+                              else delete qtyInputsRef.current[row.id];
+                            }}
                             type="number"
                             value={row.quantity}
+                            onKeyDown={(e) => handleQtyKeyDown(e, row)}
                             onChange={(e) => handleQuantityChange(row.id, e.target.value)}
                             placeholder="0"
                             min="0"

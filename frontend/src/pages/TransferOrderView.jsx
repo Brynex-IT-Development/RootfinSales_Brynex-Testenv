@@ -8,20 +8,93 @@ import {
   Edit,
   Printer,
   PackageCheck,
-  Scan,
   X,
-  CheckCircle,
   Barcode,
   Loader2,
-  Check
+  Check,
+  Search
 } from "lucide-react";
-import { Html5Qrcode } from "html5-qrcode";
 import Head from "../components/Head";
 import baseUrl from "../api/api";
 import { mapLocNameToWarehouse } from "../utils/warehouseMapping";
 import useSidebar from "../hooks/useSidebar";
 import { isWarehouseStore, getUserStoreName, getStoreGstin, useActiveStores } from "../utils/storeService";
 import { isAdminOrSuperAdmin } from "../utils/roleUtils";
+
+// Ties a typed count to its order line (same rule as the backend)
+const receiveLineKey = (item, index) => (item?._id ? String(item._id) : `#${index}`);
+
+const formatQty = (n) => String(Math.round((Number(n) || 0) * 1000) / 1000);
+
+// Count boxes take digits and one decimal point
+const cleanQtyText = (text) => {
+  let t = String(text || "").replace(/[^\d.]/g, "");
+  const dot = t.indexOf(".");
+  if (dot !== -1) t = t.slice(0, dot + 1) + t.slice(dot + 1).replace(/\./g, "");
+  return t.slice(0, 9);
+};
+
+// Short beep after a scan: high = found, low = not in this order
+let beepContext = null;
+const scanBeep = (found) => {
+  try {
+    beepContext = beepContext || new (window.AudioContext || window.webkitAudioContext)();
+    const osc = beepContext.createOscillator();
+    const gain = beepContext.createGain();
+    osc.connect(gain);
+    gain.connect(beepContext.destination);
+    osc.type = found ? "sine" : "square";
+    osc.frequency.value = found ? 880 : 220;
+    const t = beepContext.currentTime;
+    const length = found ? 0.1 : 0.25;
+    gain.gain.setValueAtTime(found ? 0.2 : 0.1, t);
+    gain.gain.exponentialRampToValueAtTime(0.01, t + length);
+    osc.start(t);
+    osc.stop(t + length);
+  } catch {
+    /* no audio */
+  }
+};
+
+// Barcode scanners type a whole code in a few milliseconds; people can't
+const looksScanned = (times, text) => {
+  if (times.length < 3 || times.length !== text.length) return false;
+  const gaps = times.slice(1).map((t, i) => t - times[i]);
+  return gaps.reduce((sum, g) => sum + g, 0) / gaps.length <= 40;
+};
+
+// How well a scanned code / typed text matches a line: 1 best … 5 loosest, 0 none
+const lineMatchTier = (line, q) => {
+  const sku = String(line.item.itemSku || "").trim().toLowerCase();
+  const itemId = String(line.item.itemId || "").trim().toLowerCase();
+  const name = String(line.item.itemName || "").trim().toLowerCase();
+  if ((sku && sku === q) || (itemId && itemId === q)) return 1;
+  // Piece barcodes printed from this page: numeric SKU + 0…n-1, or SKU-1…SKU-n
+  if (sku) {
+    if (/^\d+$/.test(sku) && /^\d+$/.test(q) && q.length === sku.length) {
+      const offset = Number(q) - Number(sku);
+      if (offset >= 0 && offset < Math.max(1, Math.round(line.sent))) return 2;
+    }
+    if (q.startsWith(`${sku}-`) && /^\d+$/.test(q.slice(sku.length + 1))) return 2;
+  }
+  if (name && name === q) return 3;
+  if ((sku && (sku.includes(q) || q.includes(sku))) || (name && name.includes(q))) return 4;
+  const qNorm = q.replace(/[^a-z0-9]/g, "");
+  if (qNorm.length > 3 && name.replace(/[^a-z0-9]/g, "").includes(qNorm)) return 5;
+  return 0;
+};
+
+// Under a received line: what was sent and how many didn't arrive
+const shortNote = (item) => {
+  const sent = parseFloat(item?.sentQuantity);
+  const received = parseFloat(item?.quantity) || 0;
+  if (!Number.isFinite(sent) || sent <= received) return null;
+  return (
+    <div className="mt-0.5 text-xs font-normal text-[#B45309]">
+      Sent {formatQty(sent)} · Short {formatQty(sent - received)}
+    </div>
+  );
+};
 
 const TransferOrderView = () => {
   const isSidebarOpen = useSidebar();
@@ -81,289 +154,314 @@ const TransferOrderView = () => {
   const [destStoreInfo, setDestStoreInfo] = useState(null);
   const pdfRef = useRef(null);
   
-  // QR/Barcode scanning state
-  const [showScanner, setShowScanner] = useState(false);
-  const [scannedItems, setScannedItems] = useState({}); // { itemSku: { count: number, itemName: string, quantity: number } }
-  const [scanError, setScanError] = useState("");
-  const [scanSuccess, setScanSuccess] = useState("");
-  const scannerRef = useRef(null);
-  const html5QrCodeRef = useRef(null);
-  const externalScannerInputRef = useRef(null);
-  const scannedCodeBufferRef = useRef("");
-  const scanTimeoutRef = useRef(null);
-  const lastScannedCodeRef = useRef(""); // Track last scanned code to prevent duplicates
-  const lastScanTimeRef = useRef(0); // Track last scan time for debouncing
+  // Receiving: the destination store types the quantity it counted for each line
+  const [showReceive, setShowReceive] = useState(false);
+  const [receivedCounts, setReceivedCounts] = useState({}); // line key → typed quantity
+  const [scannedLines, setScannedLines] = useState({}); // line key → true once its product was scanned
+  const [activeReceiveIndex, setActiveReceiveIndex] = useState(-1);
+  const [findText, setFindText] = useState("");
+  const [findMiss, setFindMiss] = useState(false);
+  const [confirmingReceive, setConfirmingReceive] = useState(false);
+  const receivingRef = useRef(false);
+  const confirmReceiveRef = useRef(null);
+  const receiveInputRefs = useRef([]);
+  const receiveSubmitRef = useRef(null);
+  const findInputRef = useRef(null);
+  const openReceiveRef = useRef(null);
+  const backToFindRef = useRef(false); // line reached from the find box → Enter goes back there
+  const scanBurstRef = useRef({ text: "", last: 0, before: "", index: -1 });
+  const findKeyTimesRef = useRef([]); // keystroke times in the scan box, to tell a scanner from typing
+  const receiveDraftKey = `transfer-receive-counts:${id}`;
   
   
   // Check if current user is the destination warehouse
   const isDestinationWarehouse = () => {
-    if (!transferOrder || !userLocName) {
-      console.log(`❌ isDestinationWarehouse: transferOrder=${!!transferOrder}, userLocName=${userLocName}`);
-      return false;
-    }
+    if (!transferOrder || !userLocName) return false;
     const userWarehouse = mapLocNameToWarehouse(userLocName);
     const destinationWarehouse = transferOrder.destinationWarehouse || "";
     const mappedDestinationWarehouse = mapLocNameToWarehouse(destinationWarehouse);
-    
-    console.log(`🔍 isDestinationWarehouse check:`);
-    console.log(`   userLocName: "${userLocName}"`);
-    console.log(`   userWarehouse (mapped): "${userWarehouse}"`);
-    console.log(`   destinationWarehouse (raw): "${destinationWarehouse}"`);
-    console.log(`   destinationWarehouse (mapped): "${mappedDestinationWarehouse}"`);
-    console.log(`   Match (mapped): ${userWarehouse.toLowerCase().trim() === mappedDestinationWarehouse.toLowerCase().trim()}`);
-    
     // Case-insensitive comparison with trimming
     return userWarehouse.toLowerCase().trim() === mappedDestinationWarehouse.toLowerCase().trim() ||
            userWarehouse.toLowerCase().trim() === destinationWarehouse.toLowerCase().trim() ||
            userLocName.toLowerCase().trim() === destinationWarehouse.toLowerCase().trim();
   };
-  
-  const canReceive = () => {
-    if (!transferOrder || transferOrder.status !== "in_transit" || !isDestinationWarehouse()) {
-      return false;
-    }
-    
-    // Check if all items have been scanned
-    if (!transferOrder.items || transferOrder.items.length === 0) {
-      return false;
-    }
-    
-    // Verify all items are scanned with correct quantities
-    for (const item of transferOrder.items) {
-      const itemSku = item.itemSku || item.itemId || "";
-      const expectedQuantity = parseFloat(item.quantity) || 0;
-      const scanned = scannedItems[itemSku];
-      
-      if (!scanned || scanned.count < expectedQuantity) {
-        return false;
-      }
-    }
-    
-    return true;
-  };
-  
-  // Handle external scanner input (keyboard wedge devices)
-  const handleExternalScannerInput = (e) => {
-    // Clear any existing timeout
-    if (scanTimeoutRef.current) {
-      clearTimeout(scanTimeoutRef.current);
-    }
-    
-    const char = e.key;
-    
-    // If Enter key is pressed, process the scanned code
-    if (char === "Enter") {
-      e.preventDefault();
-      const scannedCode = scannedCodeBufferRef.current.trim();
-      
-      if (scannedCode.length > 0) {
-        handleScannedCode(scannedCode);
-        scannedCodeBufferRef.current = "";
-        // Clear the input field
-        if (externalScannerInputRef.current) {
-          externalScannerInputRef.current.value = "";
-        }
-      }
-      return;
-    }
-    
-    // Ignore special keys (Shift, Ctrl, Alt, etc.)
-    if (char.length > 1) {
-      return;
-    }
-    
-    // Append character to buffer
-    scannedCodeBufferRef.current += char;
-    
-    // Set a timeout to reset buffer if no activity (handles slow typing vs fast scanning)
-    scanTimeoutRef.current = setTimeout(() => {
-      scannedCodeBufferRef.current = "";
-    }, 100); // 100ms timeout - scanners are typically faster than this
-  };
 
-  // Initialize scanner - external barcode scanner only
-  const startScanner = async () => {
-    setShowScanner(true);
-    setScanError("");
-    setScanSuccess("");
-    scannedCodeBufferRef.current = "";
+  const canReceiveHere = transferOrder?.status === "in_transit" && isDestinationWarehouse();
 
-    // Wait for modal DOM to render, then focus the input
-    await new Promise(resolve => setTimeout(resolve, 100));
-    if (externalScannerInputRef.current) {
-      externalScannerInputRef.current.focus();
-      externalScannerInputRef.current.value = "";
-    }
-  };
-  
-  // Stop scanner
-  const stopScanner = async () => {
-    try {
-      if (html5QrCodeRef.current) {
-        await html5QrCodeRef.current.stop();
-        html5QrCodeRef.current.clear();
-        html5QrCodeRef.current = null;
-      }
-      
-      // Clear external scanner buffer and timeout
-      scannedCodeBufferRef.current = "";
-      if (scanTimeoutRef.current) {
-        clearTimeout(scanTimeoutRef.current);
-        scanTimeoutRef.current = null;
-      }
-      
-      setShowScanner(false);
-      setScanError("");
-      setScanSuccess("");
-    } catch (err) {
-      console.error("Error stopping scanner:", err);
-    }
-  };
-  
-  // Handle scanned code
-  const handleScannedCode = (scannedCode) => {
-    console.log(`📱 Scanned code: "${scannedCode}"`);
-    
-    // Debounce: Ignore scans within 500ms of the same code
-    const now = Date.now();
-    if (scannedCode === lastScannedCodeRef.current && now - lastScanTimeRef.current < 500) {
-      console.log(`⏭️ Ignoring duplicate scan (debounced)`);
-      return;
-    }
-    
-    lastScannedCodeRef.current = scannedCode;
-    lastScanTimeRef.current = now;
-    
-    if (!transferOrder || !transferOrder.items) {
-      setScanError("No items in transfer order");
-      return;
-    }
-    
-    // Find matching item by SKU or itemId — with fallback fuzzy matching
-    const matchedItem = transferOrder.items.find(item => {
-      const itemSku = (item.itemSku || "").toString().trim();
-      const itemId = (item.itemId || "").toString().trim();
-      const itemName = (item.itemName || "").toString().trim();
-      const scannedCodeTrimmed = scannedCode.trim();
-      const scannedLower = scannedCodeTrimmed.toLowerCase();
-
-      // 1. Exact match on SKU or itemId
-      if (itemSku === scannedCodeTrimmed || itemId === scannedCodeTrimmed) return true;
-      if (itemSku.toLowerCase() === scannedLower || itemId.toLowerCase() === scannedLower) return true;
-
-      // 2. SKU contains scanned code or scanned code contains SKU
-      if (itemSku && (itemSku.toLowerCase().includes(scannedLower) || scannedLower.includes(itemSku.toLowerCase()))) return true;
-
-      // 3. Match against item name — check if scanned code parts appear in the name
-      // e.g. scanned "BRL8/1410" → model "1410", color "BL"=BLACK, size "8"
-      if (itemName) {
-        const nameLower = itemName.toLowerCase();
-        // Extract model number from scanned code (digits after /)
-        const modelMatch = scannedCodeTrimmed.match(/\/(\d+)$/);
-        const sizeMatch = scannedCodeTrimmed.match(/([A-Z]+)(\d+)\//);
-        if (modelMatch && sizeMatch) {
-          const model = modelMatch[1];
-          const size = sizeMatch[2];
-          if (nameLower.includes(model) && nameLower.includes(`/${size}`)) return true;
-          if (nameLower.includes(model) && nameLower.endsWith(`/${size}`)) return true;
-        }
-        // Also try: scanned code without separators vs name without separators
-        const scannedNorm = scannedLower.replace(/[^a-z0-9]/g, "");
-        const nameNorm = nameLower.replace(/[^a-z0-9]/g, "");
-        if (scannedNorm.length > 3 && nameNorm.includes(scannedNorm)) return true;
-      }
-
-      return false;
-    });
-    
-    if (!matchedItem) {
-      setScanError(`Item not found in transfer order: ${scannedCode}`);
-      setTimeout(() => setScanError(""), 3000);
-      console.log(`❌ Item not found: "${scannedCode}"`);
-      return;
-    }
-    
-    const itemSku = matchedItem.itemSku || matchedItem.itemId || "";
-    const expectedQuantity = parseFloat(matchedItem.quantity) || 0;
-    
-    // Use functional update to ensure we have the latest state
-    setScannedItems(prev => {
-      const currentScanned = prev[itemSku] || { count: 0, itemName: matchedItem.itemName, quantity: expectedQuantity };
-      
-      if (currentScanned.count >= expectedQuantity) {
-        setScanError(`${matchedItem.itemName} already scanned (${currentScanned.count}/${expectedQuantity})`);
-        setTimeout(() => setScanError(""), 3000);
-        console.log(`⚠️ Already scanned: ${matchedItem.itemName}`);
-        return prev; // Don't update state
-      }
-      
-      // Update scanned count
-      const newCount = currentScanned.count + 1;
-      
-      setScanSuccess(`✅ Scanned: ${matchedItem.itemName} (${newCount}/${expectedQuantity})`);
-      setTimeout(() => setScanSuccess(""), 2000);
-      
-      console.log(`✅ Scanned successfully: ${matchedItem.itemName} (${newCount}/${expectedQuantity})`);
-      console.log(`📷 Scanner should remain open for next scan`);
-      
-      // Refocus external scanner input for next scan
-      setTimeout(() => {
-        if (externalScannerInputRef.current) {
-          externalScannerInputRef.current.focus();
-        }
-      }, 100);
-      
-      // Play beep sound (optional)
-      try {
-        const audioContext = new (window.AudioContext || window.webkitAudioContext)();
-        const oscillator = audioContext.createOscillator();
-        const gainNode = audioContext.createGain();
-        
-        oscillator.connect(gainNode);
-        gainNode.connect(audioContext.destination);
-        
-        oscillator.frequency.value = 800;
-        oscillator.type = "sine";
-        
-        gainNode.gain.setValueAtTime(0.3, audioContext.currentTime);
-        gainNode.gain.exponentialRampToValueAtTime(0.01, audioContext.currentTime + 0.1);
-        
-        oscillator.start(audioContext.currentTime);
-        oscillator.stop(audioContext.currentTime + 0.1);
-      } catch (e) {
-        // Ignore audio errors
-      }
-      
-      // Return updated state
-      return {
-        ...prev,
-        [itemSku]: {
-          ...currentScanned,
-          count: newCount
-        }
-      };
-    });
-  };
-  
-  // Reset scanned items
-  const resetScannedItems = () => {
-    setScannedItems({});
-    setScanError("");
-    setScanSuccess("");
-  };
-  
-  // Cleanup scanner on unmount
+  // A half-done count (and what was scanned) survives a page reload
+  const draftRef = useRef({ counts: {}, scanned: {} });
   useEffect(() => {
-    return () => {
-      if (html5QrCodeRef.current) {
-        html5QrCodeRef.current.stop().catch(() => {});
+    let draft = { counts: {}, scanned: {} };
+    try {
+      const saved = JSON.parse(localStorage.getItem(receiveDraftKey) || "null");
+      if (saved && typeof saved === "object") {
+        draft = {
+          counts: saved.counts && typeof saved.counts === "object" ? saved.counts : {},
+          scanned: saved.scanned && typeof saved.scanned === "object" ? saved.scanned : {},
+        };
       }
-      if (scanTimeoutRef.current) {
-        clearTimeout(scanTimeoutRef.current);
-      }
+    } catch {
+      /* storage unavailable */
+    }
+    draftRef.current = draft;
+    setReceivedCounts(draft.counts);
+    setScannedLines(draft.scanned);
+  }, [receiveDraftKey]);
+
+  const saveDraft = (patch) => {
+    draftRef.current = { ...draftRef.current, ...patch };
+    try { localStorage.setItem(receiveDraftKey, JSON.stringify(draftRef.current)); } catch { /* storage unavailable */ }
+  };
+
+  const updateCount = (key, text) => {
+    const counts = { ...draftRef.current.counts, [key]: text };
+    saveDraft({ counts });
+    setReceivedCounts(counts);
+  };
+
+  const markScanned = (key) => {
+    if (draftRef.current.scanned[key]) return;
+    const scanned = { ...draftRef.current.scanned, [key]: true };
+    saveDraft({ scanned });
+    setScannedLines(scanned);
+  };
+
+  const clearCounts = () => {
+    draftRef.current = { counts: {}, scanned: {} };
+    setReceivedCounts({});
+    setScannedLines({});
+    try { localStorage.removeItem(receiveDraftKey); } catch { /* storage unavailable */ }
+  };
+
+  const receiveLines = (transferOrder?.items || []).map((item, index) => {
+    const key = receiveLineKey(item, index);
+    const sent = Math.max(0, parseFloat(item.quantity) || 0);
+    const text = receivedCounts[key] ?? "";
+    const filled = text.trim() !== "" && text !== ".";
+    const value = filled ? Number(text) : null;
+    const invalid = filled && (!Number.isFinite(value) || value > sent + 1e-9);
+    const scanned = Boolean(scannedLines[key]);
+    // Anything received must be scanned once; a product that didn't come at all (0) can't be
+    const needsScan = !scanned && !(filled && !invalid && value === 0);
+    const counted = filled && !invalid;
+    return {
+      item, index, key, sent, text, filled, value, invalid, scanned, needsScan, counted,
+      ready: counted && !needsScan,
+      short: counted ? sent - value : 0,
     };
-  }, []);
-  
+  });
+  const receiveTotals = receiveLines.reduce(
+    (t, line) => {
+      t.sent += line.sent;
+      if (line.filled && !line.invalid) {
+        t.received += line.value;
+        t.short += line.short;
+        t.done += 1;
+      }
+      return t;
+    },
+    { sent: 0, received: 0, short: 0, done: 0 }
+  );
+  const receiveLeft = receiveLines.length - receiveTotals.done;
+  const receiveToScan = receiveLines.filter((line) => line.needsScan).length;
+  // The Receive button only appears once every line is counted and every product received was scanned
+  const receiveReady = receiveLines.length > 0 && receiveLeft === 0 && receiveToScan === 0;
+
+  // Keyboard: the Receive button is ready for Enter as soon as the order opens
+  useEffect(() => {
+    if (!loading && canReceiveHere) openReceiveRef.current?.focus({ preventScroll: true });
+  }, [loading, canReceiveHere]);
+
+  const focusReceiveLine = (index) => {
+    const el = receiveInputRefs.current[index];
+    if (!el) return;
+    el.focus({ preventScroll: true });
+    el.scrollIntoView({ block: "nearest" });
+    el.select();
+  };
+
+  const focusFind = () => {
+    findInputRef.current?.focus();
+    findInputRef.current?.select();
+  };
+
+  // First line not finished: its count box, or the scan box when it still needs a scan.
+  // When everything is done, the Receive button.
+  const focusNextOpen = () => {
+    const open = receiveLines.find((line) => !line.ready);
+    if (!open) receiveSubmitRef.current?.focus();
+    else if (!open.counted) focusReceiveLine(open.index);
+    else focusFind();
+  };
+
+  const openReceive = () => {
+    setShowReceive(true);
+    setConfirmingReceive(false);
+    setFindText("");
+    setFindMiss(false);
+    backToFindRef.current = false;
+    findKeyTimesRef.current = [];
+    setTimeout(focusFind, 0);
+  };
+
+  const closeReceive = () => {
+    if (receivingRef.current) return;
+    setShowReceive(false);
+    setConfirmingReceive(false);
+    setActiveReceiveIndex(-1);
+    setTimeout(() => openReceiveRef.current?.focus({ preventScroll: true }), 0);
+  };
+
+  // Find a line by scanned barcode, SKU or name
+  const findLine = (raw) => {
+    const q = String(raw || "").trim().toLowerCase();
+    if (!q) return -1;
+    const tiers = [[], [], [], [], []];
+    receiveLines.forEach((line, i) => {
+      const tier = lineMatchTier(line, q);
+      if (tier > 0) tiers[tier - 1].push(i);
+    });
+    for (const matches of tiers) {
+      if (matches.length === 0) continue;
+      return matches.find((i) => !receiveLines[i].filled) ?? matches[0];
+    }
+    return -1;
+  };
+
+  // scanned: the code came from a barcode scanner (typing only finds the line)
+  const jumpToCode = (code, scanned = false) => {
+    findKeyTimesRef.current = [];
+    const index = findLine(code);
+    if (index === -1) {
+      if (scanned) scanBeep(false);
+      setFindText(String(code || "").trim());
+      setFindMiss(true);
+      setTimeout(focusFind, 0);
+      return;
+    }
+    if (scanned) {
+      scanBeep(true);
+      markScanned(receiveLines[index].key);
+    }
+    setFindText("");
+    setFindMiss(false);
+    backToFindRef.current = true;
+    focusReceiveLine(index);
+  };
+
+  const handleFindKeyDown = (e) => {
+    if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const now = performance.now();
+      const times = findKeyTimesRef.current;
+      if (times.length > 0 && now - times[times.length - 1] > 300) times.length = 0;
+      times.push(now);
+      return;
+    }
+    if (e.key === "Enter") {
+      e.preventDefault();
+      if (e.shiftKey) return;
+      if (!findText.trim()) focusNextOpen();
+      else jumpToCode(findText, looksScanned(findKeyTimesRef.current, findText));
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      backToFindRef.current = false;
+      focusReceiveLine(0);
+    }
+  };
+
+  const handleCountKeyDown = (e, index) => {
+    const burst = scanBurstRef.current;
+    const now = performance.now();
+
+    if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      if (burst.index === index && now - burst.last < 40) {
+        burst.text += e.key;
+      } else {
+        burst.text = e.key;
+        burst.before = receiveLines[index]?.text ?? "";
+        burst.index = index;
+      }
+      burst.last = now;
+      return;
+    }
+
+    if (e.key === "Enter") {
+      e.preventDefault();
+      // A barcode scanned into a count box: put the count back and jump to that item instead
+      if (!e.shiftKey && burst.index === index && burst.text.length >= 4 && now - burst.last < 80) {
+        const code = burst.text;
+        burst.text = "";
+        updateCount(receiveLines[index].key, burst.before);
+        jumpToCode(code, true);
+        return;
+      }
+      burst.text = "";
+      if (e.shiftKey) {
+        backToFindRef.current = false;
+        if (index > 0) focusReceiveLine(index - 1);
+        else focusFind();
+        return;
+      }
+      if (backToFindRef.current) {
+        backToFindRef.current = false;
+        focusFind();
+        return;
+      }
+      if (index < receiveLines.length - 1) focusReceiveLine(index + 1);
+      else focusNextOpen();
+      return;
+    }
+
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      backToFindRef.current = false;
+      if (index < receiveLines.length - 1) focusReceiveLine(index + 1);
+      else focusNextOpen();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      backToFindRef.current = false;
+      if (index > 0) focusReceiveLine(index - 1);
+      else focusFind();
+    }
+  };
+
+  const handleSubmitKeyDown = (e) => {
+    if ((e.key === "Enter" && e.shiftKey) || e.key === "ArrowUp") {
+      e.preventDefault();
+      focusReceiveLine(receiveLines.length - 1);
+    }
+  };
+
+  const handleConfirmKeyDown = (e) => {
+    if ((e.key === "Enter" && e.shiftKey) || e.key === "ArrowUp") {
+      e.preventDefault();
+      cancelConfirmReceive();
+    }
+  };
+
+  const handleReceiveModalKeyDown = (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      if (receivingRef.current) return;
+      if (confirmingReceive) cancelConfirmReceive();
+      else closeReceive();
+      return;
+    }
+    if (e.key === "Tab") {
+      // keep the cursor inside the window
+      const last = confirmingReceive
+        ? confirmReceiveRef.current
+        : receiveSubmitRef.current || receiveInputRefs.current[receiveLines.length - 1];
+      if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        focusFind();
+      } else if (e.shiftKey && document.activeElement === findInputRef.current) {
+        e.preventDefault();
+        last?.focus();
+      }
+    }
+  };
+
   // Format date
   const formatDate = (date) => {
     if (!date) return "-";
@@ -1014,22 +1112,41 @@ const TransferOrderView = () => {
 
 
 
-  const handleReceive = async () => {
-    if (!canReceive()) {
-      alert("You can only receive transfer orders that are in transit and destined to your warehouse.");
+  // Receive button: every line needs a count first, then a confirm step in the same window
+  const handleReceive = () => {
+    if (receivingRef.current) return;
+    if (!canReceiveHere) {
+      alert("You can only receive transfer orders that are in transit and destined to your store.");
       return;
     }
-    
-    const confirmed = await window.rfConfirm({
-      title: "Receive Transfer Order?",
-      description: "Are you sure you want to receive this transfer order? This will update the stock in your warehouse.",
-      confirmLabel: "Receive Order",
-      variant: "primary",
-    });
-    if (!confirmed) {
+    if (!receiveReady) {
+      focusNextOpen();
       return;
     }
-    
+    setConfirmingReceive(true);
+    setTimeout(() => confirmReceiveRef.current?.focus(), 0);
+  };
+
+  const cancelConfirmReceive = () => {
+    setConfirmingReceive(false);
+    setTimeout(() => receiveSubmitRef.current?.focus(), 0);
+  };
+
+  const submitReceive = async () => {
+    if (receivingRef.current || !receiveReady || !canReceiveHere) return;
+    receivingRef.current = true;
+
+    const finishReceive = (order) => {
+      if (order) setTransferOrder(order);
+      clearCounts();
+      setShowReceive(false);
+      setConfirmingReceive(false);
+      setActiveReceiveIndex(-1);
+      window.dispatchEvent(new CustomEvent('transferOrderReceived', {
+        detail: { destinationWarehouse: (order || transferOrder).destinationWarehouse }
+      }));
+    };
+
     setReceiving(true);
     try {
       const response = await fetch(`${API_URL}/api/inventory/transfer-orders/${id}/receive`, {
@@ -1039,110 +1156,88 @@ const TransferOrderView = () => {
           "x-user-id": user?.email || user?._id || user?.id || "",
           "x-user-name": user?.username || user?.name || user?.email || "",
         },
+        body: JSON.stringify({
+          receivedItems: receiveLines.map((line) => ({
+            lineId: line.item._id ? String(line.item._id) : undefined,
+            index: line.index,
+            receivedQuantity: line.value,
+          })),
+        }),
       });
-      
+
       if (!response.ok) {
-        const errorData = await response.json();
-        throw new Error(errorData.message || "Failed to receive transfer order");
+        const errorData = await response.json().catch(() => ({}));
+        const err = new Error(errorData.message || "Failed to receive transfer order");
+        err.status = response.status;
+        throw err;
       }
-      
+
       const data = await response.json();
-      
-      // Show detailed stock update information
-      if (data.stockUpdates && Array.isArray(data.stockUpdates)) {
-        const successful = data.stockUpdates.filter(u => u.status === "success");
-        const failed = data.stockUpdates.filter(u => u.status !== "success");
-        
-        let message = `Transfer order received successfully!\n\n${successful.length} items updated in ${transferOrder.destinationWarehouse}:\n\n`;
-        
-        // Show individual breakdown if <= 5 items, or summary for large orders (e.g. 150 items)
-        if (successful.length <= 5) {
-          successful.forEach(update => {
-            const stockBefore = update.stockBefore !== undefined ? update.stockBefore : null;
-            const stockAfter = update.stockAfter !== undefined ? update.stockAfter : null;
-            const received = update.quantity || 0;
-            
-            if (stockBefore !== null && stockAfter !== null && stockBefore !== undefined && stockAfter !== undefined) {
-              message += `✅ ${update.itemName}:\n`;
-              message += `   Previous stock: ${stockBefore}\n`;
-              message += `   Received: +${received}\n`;
-              message += `   New total: ${stockAfter}\n\n`;
-            } else {
-              message += `✅ ${update.itemName}: +${received} units\n`;
-            }
-          });
-        } else {
-          message += `✅ Total ${successful.length} products added to stock.\n`;
-        }
-        
-        if (failed.length > 0) {
-          message += `\n⚠️ Failed to update (${failed.length} items):\n`;
-          failed.slice(0, 5).forEach(update => {
-            const errorMsg = update.error || update.message || "Unknown error";
-            message += `❌ ${update.itemName}: ${errorMsg}\n`;
-          });
-          if (failed.length > 5) {
-            message += `...and ${failed.length - 5} more items.\n`;
+      const added = (data.stockUpdates || []).filter(u => u.status === "success");
+      const returned = (data.returnedToSource || []).filter(u => u.status === "success");
+      const failed = [...(data.stockUpdates || []), ...(data.returnedToSource || [])].filter(u => u.status !== "success");
+
+      let message = `Transfer order received.\n\n`;
+      if (added.length <= 5) {
+        added.forEach(update => {
+          message += `✅ ${update.itemName}: +${formatQty(update.quantity)}`;
+          if (update.stockBefore !== null && update.stockBefore !== undefined && update.stockAfter !== null && update.stockAfter !== undefined) {
+            message += ` (stock ${formatQty(update.stockBefore)} → ${formatQty(update.stockAfter)})`;
           }
-        }
-        
-        message += `\n📦 Items are now available in your Items page.`;
-        
-        alert(message);
+          message += `\n`;
+        });
       } else {
-        alert("Transfer order received successfully! Stock has been updated.\n\n📦 Items are now available in your Items page.");
+        message += `✅ ${added.length} products added to ${transferOrder.destinationWarehouse} stock.\n`;
       }
-      
-      // Stop scanner if active
-      if (showScanner) {
-        await stopScanner();
+      if (returned.length > 0) {
+        const shortTotal = returned.reduce((sum, u) => sum + (Number(u.quantity) || 0), 0);
+        message += `\n↩️ ${formatQty(shortTotal)} short returned to ${transferOrder.sourceWarehouse}:\n`;
+        returned.slice(0, 5).forEach(u => { message += `   ${u.itemName}: ${formatQty(u.quantity)}\n`; });
+        if (returned.length > 5) message += `   …and ${returned.length - 5} more.\n`;
       }
-      
-      // Reset scanned items
-      resetScannedItems();
-      
-      // Refresh the transfer order data
+      if (failed.length > 0) {
+        message += `\n⚠️ Failed to update (${failed.length}):\n`;
+        failed.slice(0, 5).forEach(u => { message += `❌ ${u.itemName}: ${u.error || u.message || "Unknown error"}\n`; });
+        if (failed.length > 5) message += `…and ${failed.length - 5} more.\n`;
+      }
+
+      finishReceive(data.transferOrder);
+      alert(message.trim());
+
+      // Pick up anything the server changed
       const refreshResponse = await fetch(`${API_URL}/api/inventory/transfer-orders/${id}`);
       if (refreshResponse.ok) {
-        const refreshedData = await refreshResponse.json();
-        setTransferOrder(refreshedData);
+        setTransferOrder(await refreshResponse.json());
       }
-      
-      // Dispatch event to refresh items page if it's open
-      window.dispatchEvent(new CustomEvent('transferOrderReceived', { 
-        detail: { destinationWarehouse: transferOrder.destinationWarehouse } 
-      }));
     } catch (error) {
       console.error("Error receiving transfer order:", error);
-      
-      // Fallback check: if network timed out or failed to fetch, check if the server completed it
-      try {
-        const checkResponse = await fetch(`${API_URL}/api/inventory/transfer-orders/${id}`);
-        if (checkResponse.ok) {
-          const checkData = await checkResponse.json();
-          if (checkData.status === "transferred") {
-            setTransferOrder(checkData);
-            if (showScanner) {
-              await stopScanner();
+
+      // A network drop can hide a receive that did go through — check before reporting failure
+      if (!error.status || error.status >= 500 || error.status === 409) {
+        try {
+          const checkResponse = await fetch(`${API_URL}/api/inventory/transfer-orders/${id}`);
+          if (checkResponse.ok) {
+            const checkData = await checkResponse.json();
+            if (checkData.status === "transferred") {
+              finishReceive(checkData);
+              alert(`This transfer order is already received.\n\n📦 Stock is in ${checkData.destinationWarehouse}.`);
+              return;
             }
-            resetScannedItems();
-            window.dispatchEvent(new CustomEvent('transferOrderReceived', { 
-              detail: { destinationWarehouse: checkData.destinationWarehouse } 
-            }));
-            alert(`Transfer order was received and updated successfully on the server!\n\n📦 Items are now available in ${checkData.destinationWarehouse}.`);
-            return;
           }
+        } catch (checkErr) {
+          console.warn("Fallback order status check failed:", checkErr);
         }
-      } catch (checkErr) {
-        console.warn("Fallback order status check failed:", checkErr);
       }
-      
+
+      setConfirmingReceive(false);
       alert(`Failed to receive transfer order: ${error.message}`);
+      setTimeout(focusNextOpen, 0);
     } finally {
+      receivingRef.current = false;
       setReceiving(false);
     }
   };
-  
+
   if (loading) {
     return (
       <div className={`transition-all duration-300 p-6 bg-[#FAFAFA] min-h-screen flex items-center justify-center ${isSidebarOpen ? 'ml-[240px]' : 'ml-0'}`}>
@@ -1218,34 +1313,17 @@ const TransferOrderView = () => {
             <Barcode size={16} className="text-purple-600" />
             Print Barcode
           </button>
-          {transferOrder?.status === "in_transit" && isDestinationWarehouse() && (
-            <>
-              {!showScanner ? (
-                <button
-                  onClick={startScanner}
-                  className="inline-flex items-center gap-2 rounded-md bg-[#F2572B] px-3 py-1.5 text-sm font-medium text-white hover:bg-[#D9431A]"
-                >
-                  <Scan size={16} />
-                  Start Scanning
-                </button>
-              ) : (
-                <button
-                  onClick={stopScanner}
-                  className="inline-flex items-center gap-2 rounded-md bg-[#ef4444] px-3 py-1.5 text-sm font-medium text-white hover:bg-[#dc2626]"
-                >
-                  <X size={16} />
-                  Stop Scanner
-                </button>
-              )}
-              <button
-                onClick={handleReceive}
-                disabled={receiving || !canReceive()}
-                className="inline-flex items-center gap-2 rounded-md bg-[#10b981] px-3 py-1.5 text-sm font-medium text-white hover:bg-[#059669] disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                <PackageCheck size={16} />
-                {receiving ? "Receiving..." : canReceive() ? "Receive" : "Scan All Items First"}
-              </button>
-            </>
+          {canReceiveHere && (
+            <button
+              ref={openReceiveRef}
+              type="button"
+              onClick={openReceive}
+              disabled={receiving}
+              className="inline-flex items-center gap-2 rounded-md bg-[#10b981] px-3 py-1.5 text-sm font-medium text-white hover:bg-[#059669] focus:outline-none focus:ring-2 focus:ring-[#10b981] focus:ring-offset-2 disabled:opacity-50"
+            >
+              <PackageCheck size={16} />
+              {receiving ? "Receiving..." : "Scan & Receive"}
+            </button>
           )}
         </div>
         <div className="flex items-center gap-3">
@@ -1319,6 +1397,14 @@ const TransferOrderView = () => {
                   <span className="font-semibold text-[#374151]">Created By </span>
                   <span className="text-[#111827]">{transferOrder.createdBy || "-"}</span>
                 </div>
+                {transferOrder.receivedAt && (
+                  <div>
+                    <span className="font-semibold text-[#374151]">Received </span>
+                    <span className="text-[#111827]">
+                      {formatDate(transferOrder.receivedAt)}{transferOrder.receivedBy ? ` by ${transferOrder.receivedBy}` : ""}
+                    </span>
+                  </div>
+                )}
               </div>
             </div>
             
@@ -1397,6 +1483,7 @@ const TransferOrderView = () => {
                         <td className="border border-[#d1d5db] px-4 py-3 text-sm text-[#6b7280]">61051010</td>
                         <td className="border border-[#d1d5db] px-4 py-3 text-sm text-right text-[#111827] font-medium">
                           {parseFloat(item.quantity || 0).toFixed(2)} pcs
+                          {shortNote(item)}
                         </td>
                         <td className="border border-[#d1d5db] px-3 py-2 text-center text-sm print:hidden" data-html2canvas-ignore="true">
                           <button
@@ -1491,62 +1578,6 @@ const TransferOrderView = () => {
             </div>
           </div>
           
-          {/* Scanning Progress Section */}
-          {transferOrder?.status === "in_transit" && isDestinationWarehouse() && (
-            <div className="mb-6 p-4 bg-[#f0f9ff] border border-[#bae6fd] rounded-lg">
-              <div className="flex items-center justify-between mb-3">
-                <h3 className="text-sm font-semibold text-[#0369a1]">Scanning Progress</h3>
-                <button
-                  onClick={resetScannedItems}
-                  className="text-xs text-[#0369a1] hover:text-[#075985] underline"
-                >
-                  Reset
-                </button>
-              </div>
-              <div className="space-y-2">
-                {transferOrder.items?.map((item, index) => {
-                  const itemSku = item.itemSku || item.itemId || "";
-                  const expectedQuantity = parseFloat(item.quantity) || 0;
-                  const scanned = scannedItems[itemSku];
-                  const scannedCount = scanned?.count || 0;
-                  const isComplete = scannedCount >= expectedQuantity;
-                  
-                  return (
-                    <div key={index} className="flex items-center justify-between p-2 bg-white rounded border border-[#bae6fd]">
-                      <div className="flex-1">
-                        <div className="text-sm font-medium text-[#1e293b]">{item.itemName || "-"}</div>
-                        <div className="text-xs text-[#64748b]">SKU: {itemSku || "N/A"}</div>
-                      </div>
-                      <div className="flex items-center gap-3">
-                        <div className="text-sm text-[#1e293b]">
-                          <span className={isComplete ? "text-[#10b981] font-semibold" : "text-[#64748b]"}>
-                            {scannedCount}
-                          </span>
-                          <span className="text-[#64748b]"> / {expectedQuantity}</span>
-                        </div>
-                        {isComplete ? (
-                          <CheckCircle size={20} className="text-[#10b981]" />
-                        ) : (
-                          <div className="w-5 h-5 border-2 border-[#94a3b8] rounded-full" />
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-              {scanSuccess && (
-                <div className="mt-3 p-2 bg-[#d1fae5] border border-[#10b981] rounded text-sm text-[#047857]">
-                  {scanSuccess}
-                </div>
-              )}
-              {scanError && (
-                <div className="mt-3 p-2 bg-[#fee2e2] border border-[#ef4444] rounded text-sm text-[#dc2626]">
-                  {scanError}
-                </div>
-              )}
-            </div>
-          )}
-          
           <div className="mb-6">
             <h3 className="text-sm font-semibold text-[#64748b] mb-3">Items</h3>
             <div className="border border-[#e2e8f0] rounded-lg overflow-hidden">
@@ -1555,42 +1586,23 @@ const TransferOrderView = () => {
                   <tr>
                     <th className="px-4 py-3 text-left text-xs font-semibold text-[#64748b]">Item</th>
                     <th className="px-4 py-3 text-right text-xs font-semibold text-[#64748b]">Quantity</th>
-                    {transferOrder?.status === "in_transit" && isDestinationWarehouse() && (
-                      <th className="px-4 py-3 text-center text-xs font-semibold text-[#64748b]">Scanned</th>
-                    )}
                   </tr>
                 </thead>
                 <tbody>
-                  {transferOrder.items?.map((item, index) => {
-                    const itemSku = item.itemSku || item.itemId || "";
-                    const scanned = scannedItems[itemSku];
-                    const scannedCount = scanned?.count || 0;
-                    const expectedQuantity = parseFloat(item.quantity) || 0;
-                    const isComplete = scannedCount >= expectedQuantity;
-                    
-                    return (
+                  {transferOrder.items?.map((item, index) => (
                     <tr key={index} className="border-t border-[#e2e8f0]">
-                        <td className="px-4 py-3 text-sm text-[#1e293b]">
-                          <div>{item.itemName || "-"}</div>
-                          {item.itemSku && (
-                            <div className="text-xs text-[#64748b]">SKU: {item.itemSku}</div>
-                          )}
-                        </td>
-                      <td className="px-4 py-3 text-sm text-right text-[#1e293b]">
-                          {expectedQuantity.toFixed(2)} pcs
-                        </td>
-                        {transferOrder?.status === "in_transit" && isDestinationWarehouse() && (
-                          <td className="px-4 py-3 text-sm text-center">
-                            {isComplete ? (
-                              <CheckCircle size={20} className="text-[#10b981] mx-auto" />
-                            ) : (
-                              <span className="text-[#64748b]">{scannedCount}/{expectedQuantity}</span>
-                            )}
-                      </td>
+                      <td className="px-4 py-3 text-sm text-[#1e293b]">
+                        <div>{item.itemName || "-"}</div>
+                        {item.itemSku && (
+                          <div className="text-xs text-[#64748b]">SKU: {item.itemSku}</div>
                         )}
+                      </td>
+                      <td className="px-4 py-3 text-sm text-right text-[#1e293b]">
+                        {(parseFloat(item.quantity) || 0).toFixed(2)} pcs
+                        {shortNote(item)}
+                      </td>
                     </tr>
-                    );
-                  })}
+                  ))}
                 </tbody>
               </table>
             </div>
@@ -1605,111 +1617,237 @@ const TransferOrderView = () => {
         </div>
       )}
       
-      {/* QR/Barcode Scanner Modal */}
-      {showScanner && (
-        <div 
-          className="fixed inset-0 bg-black bg-opacity-50 z-50 flex items-center justify-center p-4"
-          onClick={(e) => {
-            // Only close if clicking the backdrop, not the modal content
-            if (e.target === e.currentTarget) {
-              stopScanner();
-            }
+      {/* Receive window: the receiving store types the quantity it counted per line */}
+      {showReceive && canReceiveHere && createPortal(
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) closeReceive();
           }}
         >
-          <div 
-            className="bg-white rounded-lg shadow-xl max-w-lg w-full max-h-[85vh] overflow-y-auto"
-            onClick={(e) => e.stopPropagation()}
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="receive-title"
+            onKeyDown={handleReceiveModalKeyDown}
+            className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-xl bg-white shadow-2xl"
           >
-            <div className="p-4">
-              <div className="flex items-center justify-between mb-3">
-                <h2 className="text-lg font-bold text-[#1e293b]">Scan Items</h2>
-                <button
-                  onClick={stopScanner}
-                  className="text-[#64748b] hover:text-[#1e293b]"
-                >
-                  <X size={20} />
-                </button>
-              </div>
-              
-              {/* External Barcode Scanner Input */}
-              <div className="mb-3">
-                <input
-                  ref={externalScannerInputRef}
-                  type="text"
-                  onKeyDown={handleExternalScannerInput}
-                  placeholder="Focus here to scan with external scanner..."
-                  className="w-full px-3 py-2 text-sm border border-[#d7dcf5] rounded-md focus:border-[#F2572B] focus:outline-none focus:ring-1 focus:ring-[#F2572B]"
-                  autoFocus
-                />
-                <p className="text-xs text-[#64748b] mt-1">
-                  📱 Click the input above and scan with your barcode scanner
+            <div className="flex items-start justify-between gap-4 border-b border-[#E5E7EB] px-5 py-4">
+              <div className="min-w-0">
+                <h2 id="receive-title" className="text-base font-semibold text-[#111827]">
+                  Receive {transferOrder.transferOrderNumber}
+                </h2>
+                <p className="mt-0.5 truncate text-xs text-[#6B7280]">
+                  {transferOrder.sourceWarehouse} → {transferOrder.destinationWarehouse}
                 </p>
               </div>
-              
-              {scanSuccess && (
-                <div className="mb-2 p-2 bg-[#d1fae5] border border-[#10b981] rounded text-xs text-[#047857]">
-                  {scanSuccess}
-                </div>
-              )}
-              
-              {scanError && (
-                <div className="mb-2 p-2 bg-[#fef3c7] border border-[#f59e0b] rounded text-xs text-[#92400e]">
-                  <div className="font-semibold">{scanError}</div>
-                </div>
-              )}
-              
-              {/* Compact Scanning Progress */}
-              <div className="mt-3">
-                <h3 className="text-xs font-semibold text-[#64748b] mb-1.5">Progress</h3>
-                <div className="space-y-1 max-h-[200px] overflow-y-auto">
-                  {transferOrder?.items?.map((item, index) => {
-                    const itemSku = item.itemSku || item.itemId || "";
-                    const expectedQuantity = parseFloat(item.quantity) || 0;
-                    const scanned = scannedItems[itemSku];
-                    const scannedCount = scanned?.count || 0;
-                    const isComplete = scannedCount >= expectedQuantity;
-                    
-                    return (
-                      <div key={index} className="flex items-center justify-between p-1.5 bg-[#FAFAFA] rounded border border-[#e2e8f0]">
-                        <div className="flex-1 min-w-0">
-                          <div className="text-xs font-medium text-[#1e293b] truncate">{item.itemName || "-"}</div>
-                        </div>
-                        <div className="flex items-center gap-2 ml-2">
-                          <div className="text-xs text-[#1e293b] whitespace-nowrap">
-                            <span className={isComplete ? "text-[#10b981] font-semibold" : "text-[#64748b]"}>
-                              {scannedCount}
-                            </span>
-                            <span className="text-[#64748b]">/{expectedQuantity}</span>
-                          </div>
-                          {isComplete ? (
-                            <CheckCircle size={16} className="text-[#10b981] flex-shrink-0" />
-                          ) : (
-                            <div className="w-4 h-4 border-2 border-[#94a3b8] rounded-full flex-shrink-0" />
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-              
-              <div className="mt-4 flex justify-end gap-2">
-                <button
-                  onClick={resetScannedItems}
-                  className="px-3 py-1.5 text-xs font-medium text-[#64748b] hover:text-[#1e293b]"
-                >
-                  Reset
-                </button>
-                <button
-                  onClick={stopScanner}
-                  className="px-3 py-1.5 text-xs font-medium bg-[#F2572B] text-white rounded-md hover:bg-[#D9431A]"
-                >
-                  Close
-                </button>
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={closeReceive}
+                aria-label="Close"
+                className="rounded-md p-1 text-[#6B7280] hover:bg-[#F3F4F6] hover:text-[#111827]"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            <div className="border-b border-[#E5E7EB] px-5 py-3">
+              <div className="relative">
+                <Search size={15} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[#9CA3AF]" />
+                <input
+                  ref={findInputRef}
+                  value={findText}
+                  onChange={(e) => {
+                    setFindText(e.target.value);
+                    setFindMiss(false);
+                  }}
+                  onKeyDown={handleFindKeyDown}
+                  onFocus={() => {
+                    setActiveReceiveIndex(-1);
+                    if (confirmingReceive) setConfirmingReceive(false);
+                  }}
+                  placeholder="Scan or type SKU / item name"
+                  autoComplete="off"
+                  spellCheck={false}
+                  aria-invalid={findMiss || undefined}
+                  className={`h-10 w-full rounded-lg border pl-9 text-sm text-[#111827] outline-none placeholder:text-[#9CA3AF] ${
+                    findMiss ? "border-[#EF4444] bg-[#FEF2F2] pr-36" : "border-[#D1D5DB] bg-white pr-3"
+                  }`}
+                />
+                {findMiss && (
+                  <span className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 whitespace-nowrap text-xs font-medium text-[#DC2626]">
+                    Not in this order
+                  </span>
+                )}
               </div>
             </div>
+
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              <table className="w-full text-sm">
+                <thead className="sticky top-0 z-10 bg-[#F9FAFB] text-xs font-semibold text-[#6B7280]">
+                  <tr>
+                    <th className="w-10 px-3 py-2 text-left">#</th>
+                    <th className="px-3 py-2 text-left">Item</th>
+                    <th className="w-20 px-3 py-2 text-center">Scanned</th>
+                    <th className="w-20 px-3 py-2 text-right">Sent</th>
+                    <th className="w-28 px-3 py-2 text-right">Received</th>
+                    <th className="w-24 px-4 py-2 text-right">Short</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {receiveLines.map((line) => {
+                    const active = activeReceiveIndex === line.index;
+                    return (
+                      <tr
+                        key={line.key}
+                        className={`border-t border-[#F1F5F9] ${active ? "bg-[#FFF7F3]" : ""}`}
+                        style={active ? { boxShadow: "inset 3px 0 0 #F2572B" } : undefined}
+                      >
+                        <td className={`px-3 py-2 text-xs tabular-nums ${active ? "font-semibold text-[#F2572B]" : "text-[#9CA3AF]"}`}>
+                          {line.index + 1}
+                        </td>
+                        <td className="px-3 py-2">
+                          <div className="font-medium text-[#111827]">{line.item.itemName || "-"}</div>
+                          {line.item.itemSku && <div className="text-xs text-[#6B7280]">{line.item.itemSku}</div>}
+                        </td>
+                        <td className="px-3 py-2 text-center" data-scan-state={line.scanned ? "scanned" : line.needsScan ? "needed" : "none"}>
+                          {line.scanned ? (
+                            <Check size={16} className="mx-auto text-[#10B981]" aria-label="Scanned" />
+                          ) : line.needsScan ? (
+                            <Barcode size={16} className="mx-auto text-[#F59E0B]" aria-label="Not scanned" />
+                          ) : (
+                            <span className="text-[#D1D5DB]">—</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2 text-right tabular-nums text-[#374151]">{formatQty(line.sent)}</td>
+                        <td className="px-3 py-2 text-right">
+                          <input
+                            ref={(el) => {
+                              receiveInputRefs.current[line.index] = el;
+                            }}
+                            data-receive-line={line.index}
+                            value={line.text}
+                            onChange={(e) => updateCount(line.key, cleanQtyText(e.target.value))}
+                            onKeyDown={(e) => handleCountKeyDown(e, line.index)}
+                            onFocus={(e) => {
+                              setActiveReceiveIndex(line.index);
+                              if (confirmingReceive) setConfirmingReceive(false);
+                              e.target.select();
+                            }}
+                            inputMode="decimal"
+                            autoComplete="off"
+                            aria-label={`Received quantity for ${line.item.itemName || `line ${line.index + 1}`}`}
+                            aria-invalid={line.invalid || undefined}
+                            className={`h-9 w-20 rounded-md border px-2 text-right text-sm tabular-nums outline-none focus:ring-2 ${
+                              line.invalid
+                                ? "border-[#EF4444] bg-[#FEF2F2] text-[#B91C1C] focus:ring-[#FECACA]"
+                                : "border-[#D1D5DB] text-[#111827] focus:border-[#F2572B] focus:ring-[#FFE4D9]"
+                            }`}
+                          />
+                        </td>
+                        <td className="px-4 py-2 text-right text-xs font-medium tabular-nums">
+                          {line.invalid ? (
+                            <span className="text-[#DC2626]">Max {formatQty(line.sent)}</span>
+                          ) : !line.filled ? (
+                            <span className="text-[#D1D5DB]">—</span>
+                          ) : line.short > 0 ? (
+                            <span className="text-[#B45309]">{formatQty(line.short)}</span>
+                          ) : (
+                            <Check size={16} className="ml-auto text-[#10B981]" aria-label="Full" />
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+
+            {confirmingReceive ? (
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#A7F3D0] bg-[#ECFDF5] px-5 py-3">
+                <div className="text-sm text-[#065F46]">
+                  {receiveTotals.short > 0 ? (
+                    <>
+                      Received <span className="font-semibold">{formatQty(receiveTotals.received)}</span> of{" "}
+                      {formatQty(receiveTotals.sent)} pcs ·{" "}
+                      <span className="font-semibold text-[#B45309]">{formatQty(receiveTotals.short)} short</span> go back to{" "}
+                      {transferOrder.sourceWarehouse}
+                    </>
+                  ) : (
+                    <>
+                      All <span className="font-semibold">{formatQty(receiveTotals.sent)}</span> pcs received
+                    </>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={cancelConfirmReceive}
+                    disabled={receiving}
+                    className="rounded-md px-3 py-2 text-sm font-medium text-[#4B5563] hover:bg-white/70"
+                  >
+                    Back
+                  </button>
+                  <button
+                    ref={confirmReceiveRef}
+                    type="button"
+                    data-confirms-itself="true"
+                    onClick={submitReceive}
+                    onKeyDown={handleConfirmKeyDown}
+                    disabled={receiving}
+                    className="inline-flex items-center gap-2 rounded-md bg-[#059669] px-4 py-2 text-sm font-semibold text-white hover:bg-[#047857] focus:outline-none focus:ring-2 focus:ring-[#059669] focus:ring-offset-2 disabled:opacity-70"
+                  >
+                    {receiving ? <Loader2 size={16} className="animate-spin" /> : <PackageCheck size={16} />}
+                    {receiving ? "Receiving..." : "Confirm receive"}
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E5E7EB] bg-[#F9FAFB] px-5 py-3">
+                <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm tabular-nums text-[#6B7280]">
+                  <span>
+                    Sent <span className="font-semibold text-[#111827]">{formatQty(receiveTotals.sent)}</span>
+                  </span>
+                  <span>
+                    Received <span className="font-semibold text-[#111827]">{formatQty(receiveTotals.received)}</span>
+                  </span>
+                  {receiveTotals.short > 0 && (
+                    <span className="text-[#B45309]">
+                      Short <span className="font-semibold">{formatQty(receiveTotals.short)}</span>
+                    </span>
+                  )}
+                  {receiveLeft > 0 && <span>{receiveLeft} left</span>}
+                  {receiveToScan > 0 && <span className="text-[#B45309]">{receiveToScan} to scan</span>}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    tabIndex={-1}
+                    onClick={closeReceive}
+                    className="rounded-md px-3 py-2 text-sm font-medium text-[#4B5563] hover:bg-[#F3F4F6]"
+                  >
+                    Cancel
+                  </button>
+                  {receiveReady && (
+                    <button
+                      ref={receiveSubmitRef}
+                      type="button"
+                      onClick={handleReceive}
+                      onKeyDown={handleSubmitKeyDown}
+                      className="inline-flex items-center gap-2 rounded-md bg-[#10b981] px-4 py-2 text-sm font-semibold text-white hover:bg-[#059669] focus:outline-none focus:ring-2 focus:ring-[#10b981] focus:ring-offset-2"
+                    >
+                      <PackageCheck size={16} />
+                      Receive
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
-        </div>
+        </div>,
+        document.body
       )}
 
       {/* Non-intrusive Zero-Touch Tag Print Toast Notification */}

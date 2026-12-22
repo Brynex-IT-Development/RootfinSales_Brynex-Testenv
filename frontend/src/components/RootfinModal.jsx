@@ -20,7 +20,35 @@ export const RootfinConfirmModal = ({
   hideCancel = false,
   children,
 }) => {
+  const cardRef = useRef(null);
+  const cancelRef = useRef(null);
+  const confirmRef = useRef(null);
+
+  // Keyboard: the cursor lands on the action button (on Cancel for delete-type dialogs, so
+  // Enter can't delete by accident); ←/→ switch buttons; focus goes back where it was after.
+  useEffect(() => {
+    if (!open) return undefined;
+    const previous = document.activeElement;
+    const card = cardRef.current;
+    const target = variant === "danger" && !hideCancel ? cancelRef.current : confirmRef.current;
+    target?.focus({ preventScroll: true });
+    return () => {
+      const now = document.activeElement;
+      const lost = !now || now === document.body || card?.contains(now);
+      if (lost && previous && previous !== document.body && previous.isConnected) {
+        previous.focus({ preventScroll: true });
+      }
+    };
+  }, [open, variant, hideCancel]);
+
   if (!open) return null;
+
+  const handleCardKeyDown = (e) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    if (hideCancel || !cancelRef.current || !confirmRef.current) return;
+    e.preventDefault();
+    (e.key === "ArrowLeft" ? cancelRef.current : confirmRef.current).focus();
+  };
 
   const confirmClasses =
     variant === "danger"
@@ -35,8 +63,10 @@ export const RootfinConfirmModal = ({
       aria-modal="true"
     >
       <div
+        ref={cardRef}
         className="rf-modal-card bg-white rounded-[20px] shadow-[0_20px_60px_rgba(0,0,0,0.16)] w-full max-w-[390px] px-7 py-7 text-center"
         onClick={(e) => e.stopPropagation()}
+        onKeyDown={handleCardKeyDown}
       >
         <h2 className="text-[18px] font-semibold text-[#1B1B1B] tracking-tight leading-snug">
           {title}
@@ -55,6 +85,7 @@ export const RootfinConfirmModal = ({
         >
           {!hideCancel && (
             <button
+              ref={cancelRef}
               type="button"
               onClick={onClose}
               disabled={loading}
@@ -64,6 +95,7 @@ export const RootfinConfirmModal = ({
             </button>
           )}
           <button
+            ref={confirmRef}
             type="button"
             onClick={onConfirm}
             disabled={loading}
@@ -199,13 +231,90 @@ const formatConfirmTitle = (label) => {
   return `${clean}?`;
 };
 
+// ── Save shortcut: Ctrl+S / ⌘S anywhere, or S when the cursor isn't in a typing box ──
+// It presses the page's main save button (the one in the open window, if a window is open).
+const SAVE_SHORTCUT_LABEL = /^(save|submit|update|initiate|complete|record|convert|confirm|finish|close\s+day\s*book)\b/i;
+const SAVE_SHORTCUT_CREATE = /^create\b/i; // only on add / edit pages
+const SAVE_SHORTCUT_SKIP = /\bdraft\b|cancel|delete|remove|search|filter|export|download|clear|reset|log\s*out/i;
+const SHORTCUT_WINDOW_SELECTOR = '.rf-modal-backdrop, .fixed.inset-0, [role="dialog"], [aria-modal="true"]';
+
+const isShown = (el) =>
+  !!(el.offsetWidth || el.offsetHeight || el.getClientRects().length) &&
+  window.getComputedStyle(el).visibility !== "hidden";
+
+// An open window: on screen, not faded out or click-through (closed menus stay in the page that way)
+const isOpenWindow = (el) => {
+  if (!isShown(el) || el.closest("[aria-hidden='true'], [inert]")) return false;
+  const style = window.getComputedStyle(el);
+  return parseFloat(style.opacity) > 0.05 && style.pointerEvents !== "none";
+};
+
+const isTypingBox = (el) => {
+  if (!el) return false;
+  if (el.isContentEditable) return true;
+  if (el.tagName === "TEXTAREA" || el.tagName === "SELECT") return true;
+  if (el.tagName === "INPUT") return !/^(button|submit|reset|checkbox|radio|range|color|file|image)$/i.test(el.type);
+  return false;
+};
+
+const buttonLabel = (btn) =>
+  (btn.textContent || btn.value || btn.getAttribute("aria-label") || "").replace(/\s+/g, " ").trim();
+
+const looksPrimary = (btn) => /rf-btn-primary|bg-\[#F2572B\]/i.test(btn.className || "");
+
+// How many ancestors the button shares with the focused element (closer = more)
+const sharedDepth = (a, b) => {
+  if (!a || !b) return 0;
+  const chain = new Set();
+  for (let n = a; n; n = n.parentElement) chain.add(n);
+  let depth = 0;
+  for (let n = b; n; n = n.parentElement) if (chain.has(n)) depth += 1;
+  return depth;
+};
+
+// The page's main save button, or null. Returns disabled ones too (so we can say why nothing happened).
+const findSaveButton = () => {
+  const windows = [...document.querySelectorAll(SHORTCUT_WINDOW_SELECTOR)]
+    .filter((el) => isOpenWindow(el) && !el.closest("header, nav, aside") && el.querySelector("button, input[type='submit']"));
+  const scope = windows[windows.length - 1] || document.body;
+  const onAddOrEditPage = /\/(new|create|edit)(\/|$)/i.test(window.location.pathname);
+  const active = document.activeElement;
+  const activeForm = active?.closest?.("form");
+
+  const candidates = [...scope.querySelectorAll("button, input[type='submit']")].filter((btn) => {
+    if (!isShown(btn) || btn.closest("header, nav, aside, [data-no-save-shortcut]")) return false;
+    if (scope === document.body && btn.closest(SHORTCUT_WINDOW_SELECTOR)) return false;
+    const label = buttonLabel(btn);
+    if (!label || label.length > 40 || SAVE_SHORTCUT_SKIP.test(label)) return false;
+    return SAVE_SHORTCUT_LABEL.test(label) || (onAddOrEditPage && SAVE_SHORTCUT_CREATE.test(label));
+  });
+  if (!candidates.length) return null;
+
+  const score = (btn) => {
+    let points = 0;
+    if (!btn.disabled) points += 16;
+    if (activeForm && activeForm.contains(btn)) points += (btn.type === "submit" ? 8 : 2);
+    if (looksPrimary(btn)) points += 4;
+    return points;
+  };
+  return candidates
+    .map((btn, index) => ({ btn, index, points: score(btn), depth: sharedDepth(btn, active) }))
+    .sort((a, b) => b.points - a.points || b.depth - a.depth || a.index - b.index)[0].btn;
+};
+
 export const RootfinDialogHost = () => {
   const [queue, setQueue] = useState([]);
+  const queueLengthRef = useRef(0);
+  queueLengthRef.current = queue.length;
   const bypassedFormsRef = useRef(new WeakSet());
   const bypassedButtonsRef = useRef(new WeakSet());
 
+  const dialogSeqRef = useRef(0);
   const enqueue = useCallback((dialog) => {
-    setQueue((prev) => [...prev, dialog]);
+    // Each dialog gets its own id so the next one in the queue takes the cursor too
+    dialogSeqRef.current += 1;
+    const queued = { ...dialog, dialogId: dialogSeqRef.current };
+    setQueue((prev) => [...prev, queued]);
   }, []);
 
   // Register global bus + override native window.alert
@@ -335,6 +444,54 @@ export const RootfinDialogHost = () => {
     };
   }, []);
 
+  // Save shortcut. Runs after the page's own key handling: a box or list that used the key
+  // (e.g. a store picker filtering on "s") wins.
+  useEffect(() => {
+    const onKeyDown = async (e) => {
+      const isS = (e.key || "").toLowerCase() === "s" && !e.altKey;
+      if (!isS) return;
+      const withCtrl = e.ctrlKey || e.metaKey;
+      if (withCtrl) e.preventDefault(); // never the browser's "Save page as"
+      if (e.repeat || (!withCtrl && e.defaultPrevented)) return;
+      if (window.location.pathname === "/login" || window.location.pathname.startsWith("/login/")) return;
+      if (queueLengthRef.current > 0) return; // a pop-up is already open
+      if (!withCtrl && (e.shiftKey || isTypingBox(e.target))) return; // S in a box types the letter
+
+      const btn = findSaveButton();
+      if (!btn) return;
+      e.preventDefault();
+      const label = buttonLabel(btn);
+      if (btn.disabled) {
+        rfAlert(`"${label}" can't be used yet. Check the details on the page first.`);
+        return;
+      }
+      // Buttons that ask for themselves (e.g. Initiate Transfer) just get pressed
+      if (btn.dataset.confirmsItself === "true") {
+        btn.click();
+        return;
+      }
+      const isDanger = /delete|remove|reject/i.test(label);
+      const ok = await rfConfirm({
+        title: formatConfirmTitle(label),
+        description: "Are you sure you want to proceed with this action?",
+        cancelLabel: "Cancel",
+        confirmLabel: label,
+        variant: isDanger ? "danger" : "primary",
+        iconType: isDanger ? "trash" : "check",
+      });
+      if (!ok || btn.disabled || !btn.isConnected) return;
+      // Already confirmed: let the click and form submit through without asking again
+      bypassedButtonsRef.current.add(btn);
+      const form = btn.form || btn.closest("form");
+      if (form && btn.type === "submit" && (typeof form.checkValidity !== "function" || form.checkValidity())) {
+        bypassedFormsRef.current.add(form);
+      }
+      btn.click();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   const current = queue[0] || null;
 
   const handleClose = useCallback(() => {
@@ -373,6 +530,7 @@ export const RootfinDialogHost = () => {
 
   return (
     <RootfinConfirmModal
+      key={current.dialogId}
       open={true}
       onClose={handleClose}
       onConfirm={handleConfirm}

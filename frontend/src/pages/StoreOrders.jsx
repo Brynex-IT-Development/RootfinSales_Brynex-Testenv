@@ -406,10 +406,14 @@ const StoreOrders = () => {
     }
   };
   
-  // Calculate total quantity requested
-  const getTotalQuantity = (order) => {
-    if (!order.items || !Array.isArray(order.items)) return 0;
-    return order.items.reduce((sum, item) => sum + (parseFloat(item.quantity) || 0), 0);
+  // What the store asked for: its typed requirement, or (older orders) an item count
+  const getRequirementSummary = (order) => {
+    const notes = (order.reason || "").trim();
+    if (notes) return notes.replace(/\s*\n\s*/g, " · ");
+    const items = Array.isArray(order.items) ? order.items : [];
+    if (items.length === 0) return "-";
+    const qty = items.reduce((sum, item) => sum + (parseFloat(item.quantity) || 0), 0);
+    return `${items.length} item${items.length === 1 ? "" : "s"} · ${Math.round(qty)} qty`;
   };
   
   const getStatusPillStyles = (status) => {
@@ -493,7 +497,7 @@ const StoreOrders = () => {
               <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-[#525252] pointer-events-none" size={15} />
               <input
                 type="text"
-                placeholder="Search by order number, reason or store..."
+                placeholder="Search by order number, requirement or store..."
                 value={searchTerm}
                 onChange={(e) => { setSearchTerm(e.target.value); setCurrentPage(1); }}
                 className="rf-input !pl-10 !h-[42px] bg-white"
@@ -597,11 +601,11 @@ const StoreOrders = () => {
                         />
                       </th>
                       {[
-                        "DATE", "ORDER #", "STORE / WAREHOUSE", "REASON",
+                        "DATE", "ORDER #", "STORE / WAREHOUSE", "REQUIREMENT",
                         "STATUS",
-                        "ITEMS", "TOTAL QTY", "CREATED BY", "CREATED TIME", "LAST MODIFIED"
+                        "CREATED BY", "CREATED TIME", "LAST MODIFIED"
                       ].map((col, i) => (
-                        <th key={col} className={`px-4 py-3.5 ${i === 4 || i === 5 || i === 6 ? 'text-center' : 'text-left'} text-[11px] font-semibold tracking-wider text-white uppercase whitespace-nowrap`}>
+                        <th key={col} className={`px-4 py-3.5 ${i === 4 ? 'text-center' : 'text-left'} text-[11px] font-semibold tracking-wider text-white uppercase whitespace-nowrap`}>
                           {col}
                         </th>
                       ))}
@@ -653,8 +657,11 @@ const StoreOrders = () => {
                         <td className="px-4 py-3.5 whitespace-nowrap text-[13px] text-[#7A7A7A] border-r border-[#F5F5F5]">
                           {order.storeWarehouse || "-"}
                         </td>
-                        <td className="px-4 py-3.5 text-[13px] text-[#7A7A7A] border-r border-[#F5F5F5] max-w-xs truncate">
-                          {order.reason || "-"}
+                        <td
+                          className="px-4 py-3.5 text-[13px] text-[#525252] border-r border-[#F5F5F5] max-w-md truncate"
+                          title={order.reason || undefined}
+                        >
+                          {getRequirementSummary(order)}
                         </td>
                         <td className="px-4 py-3 whitespace-nowrap text-[13px] text-center border-r border-[#F5F5F5]" onClick={(e) => e.stopPropagation()}>
                           <div className="inline-flex items-center justify-center">
@@ -675,12 +682,6 @@ const StoreOrders = () => {
                               <option value="transferred">Transferred</option>
                             </AppSelect>
                           </div>
-                        </td>
-                        <td className="px-4 py-3.5 whitespace-nowrap text-[13px] text-center font-semibold text-[#1B1B1B] tabular-nums border-r border-[#F5F5F5]">
-                          {order.items && Array.isArray(order.items) ? order.items.length : 0}
-                        </td>
-                        <td className="px-4 py-3.5 whitespace-nowrap text-[13px] text-center font-semibold text-[#1B1B1B] tabular-nums border-r border-[#F5F5F5]">
-                          {Math.round(getTotalQuantity(order))}
                         </td>
                         <td className="px-4 py-3.5 whitespace-nowrap text-[13px] text-[#7A7A7A] border-r border-[#F5F5F5]">
                           {order.createdBy || "-"}

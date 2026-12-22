@@ -4,6 +4,7 @@ import ShoeItem from "../model/ShoeItem.js";
 import ItemGroup from "../model/ItemGroup.js";
 import { nextStoreOrder } from "../utils/nextStoreOrder.js";
 import { sameStore, storeName } from "../utils/storeResolver.js";
+import { cleanStoreOrderNotes, storeOrderHasContent } from "../utils/storeOrderNotes.js";
 
 // Get next store order number
 export const getNextOrderNumber = async (req, res) => {
@@ -158,9 +159,14 @@ export const createStoreOrder = async (req, res) => {
       });
     }
     
-    // Validate items array
-    if (!Array.isArray(orderData.items) || orderData.items.length === 0) {
-      return res.status(400).json({ message: "At least one item is required" });
+    // The store types its requirement as notes; items are optional (older screens send them)
+    const { notes, error: notesError } = cleanStoreOrderNotes(orderData.reason);
+    if (notesError) {
+      return res.status(400).json({ message: notesError });
+    }
+    const requestedItems = Array.isArray(orderData.items) ? orderData.items : [];
+    if (!storeOrderHasContent(notes, requestedItems)) {
+      return res.status(400).json({ message: "Type what the store needs." });
     }
     
     // Generate order number if not provided
@@ -191,8 +197,8 @@ export const createStoreOrder = async (req, res) => {
     let totalQuantityRequested = 0;
     const processedItems = [];
     
-    for (const item of orderData.items) {
-      if (!item.itemName) continue;
+    for (const item of requestedItems) {
+      if (!item?.itemName) continue;
       
       try {
         const quantity = parseFloat(item.quantity) || 0;
@@ -222,7 +228,7 @@ export const createStoreOrder = async (req, res) => {
       }
     }
     
-    if (processedItems.length === 0) {
+    if (!notes && processedItems.length === 0) {
       return res.status(400).json({ message: "No valid items to process" });
     }
     
@@ -230,7 +236,7 @@ export const createStoreOrder = async (req, res) => {
     const storeOrderData = {
       orderNumber,
       date: orderDate,
-      reason: orderData.reason || "",
+      reason: notes,
       storeWarehouse: orderData.storeWarehouse,
       destinationWarehouse: "Warehouse", // Always warehouse
       items: processedItems,
@@ -403,7 +409,11 @@ export const updateStoreOrder = async (req, res) => {
     
     // Update other fields if provided
     if (updateData.reason !== undefined) {
-      storeOrder.reason = updateData.reason;
+      const { notes, error: notesError } = cleanStoreOrderNotes(updateData.reason);
+      if (notesError) {
+        return res.status(400).json({ message: notesError });
+      }
+      storeOrder.reason = notes;
     }
     if (updateData.date !== undefined) {
       storeOrder.date = new Date(updateData.date);
@@ -418,6 +428,10 @@ export const updateStoreOrder = async (req, res) => {
       );
     }
     
+    if (!storeOrderHasContent(storeOrder.reason, storeOrder.items)) {
+      return res.status(400).json({ message: "Type what the store needs." });
+    }
+
     // Save to MongoDB
     await storeOrder.save();
     console.log(`✅ MongoDB store order updated: ${storeOrder.orderNumber} (ID: ${storeOrder._id})`);

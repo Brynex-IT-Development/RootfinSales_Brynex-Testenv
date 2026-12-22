@@ -39,7 +39,8 @@ const transferOrderSchema = new mongoose.Schema(
         itemGroupId: String,
         itemName: String,
         itemSku: String,
-        quantity: Number,
+        quantity: Number, // after receiving: the quantity that actually arrived
+        sentQuantity: Number, // set on receive: the quantity that was dispatched
         sourceQuantity: Number,
         destQuantity: Number,
         mrp: Number,
@@ -74,6 +75,14 @@ const transferOrderSchema = new mongoose.Schema(
     modifiedBy: {
       type: String,
       default: "",
+    },
+    receivedBy: {
+      type: String,
+      default: "",
+    },
+    receivedAt: {
+      type: Date,
+      default: null,
     },
     locCode: {
       type: String,

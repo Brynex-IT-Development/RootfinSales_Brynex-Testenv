@@ -160,10 +160,14 @@ const StoreOrderView = () => {
     const mappedDestinationWarehouse = mapLocNameToWarehouse(storeOrder.storeWarehouse) || storeOrder.storeWarehouse;
     
     // Store the store order data in sessionStorage to pre-fill transfer order without auto-selecting item groups
+    const requirement = (storeOrder.reason || "").trim();
+    // The transfer order's reason box holds 500 characters; the full requirement is shown above its items
+    const transferReason = `Store Order: ${storeOrder.orderNumber}${requirement ? ` - ${requirement.replace(/\s*\n\s*/g, "; ")}` : ""}`;
     const transferOrderData = {
       sourceWarehouse: "Warehouse", // Always from main warehouse
       destinationWarehouse: mappedDestinationWarehouse,
-      reason: `Store Order: ${storeOrder.orderNumber}${storeOrder.reason ? ` - ${storeOrder.reason}` : ''}`,
+      reason: transferReason.length > 500 ? `${transferReason.slice(0, 499)}…` : transferReason,
+      requirementNotes: requirement,
       storeOrderId: storeOrder._id || storeOrder.id,
       storeOrderNumber: storeOrder.orderNumber,
       requestedItems: (storeOrder.items || []).map(item => ({
@@ -291,9 +295,9 @@ const StoreOrderView = () => {
             </div>
             
             {storeOrder.reason && (
-              <div className="rounded-[10px] border border-[#EBEBEB] bg-[#FAFAFA] p-4">
-                <p className="text-[11px] font-semibold uppercase tracking-wider text-[#7A7A7A] mb-1">Reason</p>
-                <p className="text-[13px] text-[#212121]">{storeOrder.reason}</p>
+              <div className="rounded-[12px] border border-[#E5E5E5] bg-white p-5">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-[#7A7A7A] mb-2">Requirement</p>
+                <p className="text-[14px] leading-6 text-[#212121] whitespace-pre-wrap break-words">{storeOrder.reason}</p>
               </div>
             )}
             

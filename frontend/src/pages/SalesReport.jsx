@@ -400,6 +400,62 @@ const SalesReport = () => {
                     </div>
                   </div>
 
+                  {/* Offers Usage & Points Liability Summary */}
+                  {reportData.offersSummary && (
+                    <div className="bg-white rounded-[12px] border border-[#EAEAEA] p-4 shadow-[0_1px_2px_rgba(0,0,0,0.02)]">
+                      <div className="text-[11px] font-bold uppercase tracking-[0.06em] text-[#F2572B] mb-3">
+                        Offers Usage &amp; Points Liability
+                      </div>
+                      <div className="grid grid-cols-2 md:grid-cols-5 gap-4 divide-y md:divide-y-0 md:divide-x divide-[#F0F0F0]">
+                        <div className="pt-1 md:pt-0">
+                          <div className="text-[11px] text-[#7A7A7A] uppercase font-medium">Voucher Discounts</div>
+                          <div className="text-[16px] font-bold text-[#1B1B1B] tabular-nums mt-0.5">
+                            {formatMoney(reportData.offersSummary.voucherDiscounts)}
+                          </div>
+                          <div className="text-[11px] text-[#8A8A8A]">
+                            {reportData.offersSummary.voucherRedemptionCount || 0} redeemed
+                          </div>
+                        </div>
+                        <div className="pt-2 md:pt-0 md:pl-4">
+                          <div className="text-[11px] text-[#7A7A7A] uppercase font-medium">Loyalty Redeemed</div>
+                          <div className="text-[16px] font-bold text-[#1B1B1B] tabular-nums mt-0.5">
+                            {formatMoney(reportData.offersSummary.loyaltyRedemptions)}
+                          </div>
+                          <div className="text-[11px] text-[#8A8A8A]">
+                            {reportData.offersSummary.loyaltyPointsRedeemed || 0} pts used · +{reportData.offersSummary.loyaltyPointsEarned || 0} earned
+                          </div>
+                        </div>
+                        <div className="pt-2 md:pt-0 md:pl-4">
+                          <div className="text-[11px] text-[#7A7A7A] uppercase font-medium">Gift Card Redemptions</div>
+                          <div className="text-[16px] font-bold text-[#1B1B1B] tabular-nums mt-0.5">
+                            {formatMoney(reportData.offersSummary.giftCardRedemptions)}
+                          </div>
+                          <div className="text-[11px] text-[#8A8A8A]">
+                            {reportData.offersSummary.giftCardRedemptionCount || 0} invoices
+                          </div>
+                        </div>
+                        <div className="pt-2 md:pt-0 md:pl-4">
+                          <div className="text-[11px] text-[#7A7A7A] uppercase font-medium">Gift Card Sales (Liability)</div>
+                          <div className="text-[16px] font-bold text-[#1B1B1B] tabular-nums mt-0.5">
+                            {formatMoney(reportData.offersSummary.giftCardSales)}
+                          </div>
+                          <div className="text-[11px] text-[#8A8A8A]">
+                            Active Bal: {formatMoney(reportData.offersSummary.outstandingGiftCardLiability)}
+                          </div>
+                        </div>
+                        <div className="pt-2 md:pt-0 md:pl-4">
+                          <div className="text-[11px] text-[#7A7A7A] uppercase font-medium">Points Liability</div>
+                          <div className="text-[16px] font-bold text-[#F2572B] tabular-nums mt-0.5">
+                            {formatMoney(reportData.offersSummary.outstandingPointsLiability)}
+                          </div>
+                          <div className="text-[11px] text-[#8A8A8A]">
+                            {(reportData.offersSummary.outstandingLoyaltyPoints || 0).toLocaleString("en-IN")} active pts
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
                   {/* Sales by Category Table */}
                   <div>
                     <h3 className="text-[14px] font-semibold text-[#1B1B1B] mb-2.5">

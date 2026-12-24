@@ -96,6 +96,11 @@ const ROUTE_RULES = [
   { pattern: /^\/sales\/returns$/, crumbs: [{ label: "Home", path: "/" }, { label: "Sales", path: "/sales/invoices" }, { label: "Sales Returns" }] },
   { pattern: /^\/sales\/credit-notes$/, crumbs: [{ label: "Home", path: "/" }, { label: "Sales", path: "/sales/invoices" }, { label: "Credit Notes" }] },
 
+  // Offers
+  { pattern: /^\/offers\/loyalty-points$/, crumbs: [{ label: "Home", path: "/" }, { label: "Offers", path: "/offers/loyalty-points" }, { label: "Loyalty Points" }] },
+  { pattern: /^\/offers\/gift-cards$/, crumbs: [{ label: "Home", path: "/" }, { label: "Offers", path: "/offers/loyalty-points" }, { label: "Gift Cards" }] },
+  { pattern: /^\/offers\/vouchers$/, crumbs: [{ label: "Home", path: "/" }, { label: "Offers", path: "/offers/loyalty-points" }, { label: "Vouchers" }] },
+
   // Purchase
   { pattern: /^\/purchase\/orders$/, crumbs: [{ label: "Home", path: "/" }, { label: "Purchase", path: "/purchase/orders" }, { label: "Purchase Orders" }] },
   { pattern: /^\/purchase\/orders\/new$/, crumbs: [{ label: "Home", path: "/" }, { label: "Purchase", path: "/purchase/orders" }, { label: "Purchase Orders", path: "/purchase/orders" }, { label: "New Purchase Order" }] },

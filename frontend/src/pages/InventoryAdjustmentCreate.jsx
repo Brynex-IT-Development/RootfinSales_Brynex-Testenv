@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from "react";
-import { useEnterToSave } from "../hooks/useEnterToSave";
+import { useKeyboardFormNav } from "../hooks/useKeyboardFormNav";
 import { createPortal } from "react-dom";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { Search, ChevronLeft, Plus, ChevronDown, Trash2, RefreshCw, Calendar, FileText } from "lucide-react";
@@ -482,6 +482,7 @@ const ItemDropdown = ({ value, onChange, warehouse, onStockFetched }) => {
 const InventoryAdjustmentCreate = () => {
   const navigate = useNavigate();
   const isSidebarOpen = useSidebar();
+  const formContainerRef = useRef(null);
   const { id } = useParams();
   const isEditMode = !!id;
   const API_URL = baseUrl?.baseUrl?.replace(/\/$/, "") || "http://localhost:7000";
@@ -910,7 +911,13 @@ const InventoryAdjustmentCreate = () => {
     }
   };
 
-  useEnterToSave(() => handleSave("adjusted"), saving);
+  useKeyboardFormNav({
+    containerRef: formContainerRef,
+    onSave: () => handleSave("adjusted"),
+    onSaveDraft: () => handleSave("draft"),
+    enabled: !saving && !loading,
+    autoFocusFirst: !isEditMode,
+  });
   
   if (loading) {
     return (
@@ -927,11 +934,11 @@ const InventoryAdjustmentCreate = () => {
   }
   
   return (
-    <div className="min-h-screen bg-[#FAFAFA] text-[#212121]">
+    <div ref={formContainerRef} data-kb-form="true" className="min-h-screen bg-[#FAFAFA] text-[#212121]">
       <Header title={isEditMode ? "Edit Adjustment" : "New Adjustment"} />
       <div className={`inventory-adjustment-wrapper transition-all duration-300 ${isSidebarOpen ? "ml-[240px]" : "ml-0"}`}>
         {/* Clean Page Title Header */}
-        <div className="bg-white px-6 md:px-8 py-4 border-b border-[#E5E5E5] flex items-center justify-between">
+        <div className="bg-white px-6 md:px-8 py-4 border-b border-[#E5E5E5] flex items-center justify-between gap-4">
           <h1 className="text-[18px] font-semibold text-[#212121]">
             {isEditMode ? "Edit Adjustment" : "New Adjustment"}
           </h1>

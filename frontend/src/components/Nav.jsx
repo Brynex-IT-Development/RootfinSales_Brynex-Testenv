@@ -38,6 +38,9 @@ import {
     Scale,
     ShieldCheck,
     CreditCard,
+    Gift,
+    Award,
+    Ticket,
     UserPlus,
     UserCog,
     KeyRound,
@@ -142,6 +145,12 @@ const Nav = () => {
         { to: "/sales/returns", label: "Invoice Return", Icon: RotateCcw }
     ].filter(link => checkSubpage(link.to));
 
+    const offersLinks = [
+        { to: "/offers/loyalty-points", label: "Loyalty Points", Icon: Award },
+        { to: "/offers/gift-cards", label: "Gift Cards", Icon: Gift },
+        { to: "/offers/vouchers", label: "Vouchers", Icon: Ticket }
+    ].filter(link => checkSubpage(link.to));
+
     const inventoryLinks = [
         { to: "/shoe-sales/items", label: "Items", Icon: List },
         { to: "/shoe-sales/item-groups", label: "Item Groups", Icon: Layers },
@@ -188,6 +197,7 @@ const Nav = () => {
         { key: "daybook", label: "Day Book", Icon: BookOpen, to: "/daybook", show: hasModule("daybook") },
         { key: "financialSummary", label: "Financial Summary", Icon: LineChart, to: "/datewisedaybook", show: hasModule("financial_summary") },
         { key: "sales", label: "Sales", Icon: ShoppingCart, links: salesLinks, prefixes: ["/sales/"], show: hasModule("sales") && salesLinks.length > 0 },
+        { key: "offers", label: "Offers", Icon: Gift, links: offersLinks, prefixes: ["/offers/"], show: hasModule("offers") && offersLinks.length > 0 },
         { key: "inventory", label: "Inventory", Icon: Box, links: inventoryLinks, prefixes: ["/inventory/", "/shoe-sales/"], show: hasModule("inventory") && inventoryLinks.length > 0 },
         { key: "purchase", label: "Purchase", Icon: Truck, links: purchaseLinks, prefixes: ["/purchase/"], show: hasModule("purchase") && purchaseLinks.length > 0 },
         { key: "reports", label: "Reports", Icon: BarChart3, links: reportsLinks, prefixes: ["/reports/"], show: hasModule("reports") && reportsLinks.length > 0 },

@@ -1,5 +1,4 @@
 import { useState, useEffect } from "react";
-import { useEnterToSave } from "../hooks/useEnterToSave";
 import { useParams, useNavigate } from "react-router-dom";
 import { Package, ArrowLeft } from "lucide-react";
 import baseUrl from "../api/api";
@@ -266,8 +265,6 @@ const ItemStockManagement = () => {
       setLoading(false);
     }
   };
-
-  useEnterToSave(() => handleSave(), loading);
 
   if (!itemGroup || !item) {
     return (

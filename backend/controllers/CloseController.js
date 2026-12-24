@@ -1,5 +1,7 @@
 import CloseTransaction from "../model/Closing.js";
 import Transaction from "../model/Transaction.js";
+import SalesInvoice from "../model/SalesInvoice.js";
+import GiftCard from "../model/GiftCard.js";
 import { propagateCashDiff } from "../utils/cashPropagation.js";
 import mongoose from "mongoose";
 import { businessDate, closureStatusFor } from "../utils/daybookDates.js";
@@ -239,7 +241,88 @@ export const GetAllCloseData = async (req, res) => {
             date: { $gte: startOfDay, $lt: endOfDay }
         }).lean();
 
-        res.status(200).json({ data: manualCloseData });
+        // Aggregate Offer redemptions & gift card sales per store for the close date
+        const [dayInvoices, dayGiftCards] = await Promise.all([
+            SalesInvoice.find({
+                invoiceDate: { $gte: startOfDay, $lt: endOfDay },
+                category: { $not: /^return$/i },
+                invoiceNumber: { $not: /^(RTN|RET)-/i },
+                returnStatus: { $nin: ["full", "Full"] },
+            })
+                .select("locCode voucherDiscountAmount loyaltyDiscountAmount giftCardRedeemedAmount")
+                .lean(),
+            GiftCard.find({
+                issuedDate: { $gte: startOfDay, $lt: endOfDay },
+            })
+                .select("locCode initialValue")
+                .lean(),
+        ]);
+
+        const offersByLoc = {};
+        const ensureLoc = (code) => {
+            const k = String(code || "001");
+            if (!offersByLoc[k]) {
+                offersByLoc[k] = {
+                    giftCardSales: 0,
+                    giftCardRedemptions: 0,
+                    voucherDiscounts: 0,
+                    loyaltyRedemptions: 0,
+                };
+            }
+            return offersByLoc[k];
+        };
+
+        let totalGiftCardSales = 0;
+        let totalGiftCardRedemptions = 0;
+        let totalVoucherDiscounts = 0;
+        let totalLoyaltyRedemptions = 0;
+
+        for (const inv of dayInvoices) {
+            const bucket = ensureLoc(inv.locCode);
+            const gc = Number(inv.giftCardRedeemedAmount) || 0;
+            const v = Number(inv.voucherDiscountAmount) || 0;
+            const l = Number(inv.loyaltyDiscountAmount) || 0;
+            bucket.giftCardRedemptions += gc;
+            bucket.voucherDiscounts += v;
+            bucket.loyaltyRedemptions += l;
+            totalGiftCardRedemptions += gc;
+            totalVoucherDiscounts += v;
+            totalLoyaltyRedemptions += l;
+        }
+
+        for (const gc of dayGiftCards) {
+            const bucket = ensureLoc(gc.locCode);
+            const val = Number(gc.initialValue) || 0;
+            bucket.giftCardSales += val;
+            totalGiftCardSales += val;
+        }
+
+        const enrichedCloseData = manualCloseData.map((row) => {
+            const o = offersByLoc[String(row.locCode)] || {
+                giftCardSales: 0,
+                giftCardRedemptions: 0,
+                voucherDiscounts: 0,
+                loyaltyRedemptions: 0,
+            };
+            return {
+                ...row,
+                giftCardSales: Math.round(o.giftCardSales * 100) / 100,
+                giftCardRedemptions: Math.round(o.giftCardRedemptions * 100) / 100,
+                voucherDiscounts: Math.round(o.voucherDiscounts * 100) / 100,
+                loyaltyRedemptions: Math.round(o.loyaltyRedemptions * 100) / 100,
+            };
+        });
+
+        res.status(200).json({
+            data: enrichedCloseData,
+            offersSummary: {
+                giftCardSales: Math.round(totalGiftCardSales * 100) / 100,
+                giftCardRedemptions: Math.round(totalGiftCardRedemptions * 100) / 100,
+                voucherDiscounts: Math.round(totalVoucherDiscounts * 100) / 100,
+                loyaltyRedemptions: Math.round(totalLoyaltyRedemptions * 100) / 100,
+            },
+            offersByLoc,
+        });
 
     } catch (error) {
         console.error("GetAllCloseData error:", error);

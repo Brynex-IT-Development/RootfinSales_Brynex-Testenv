@@ -3,10 +3,12 @@ import { FaEye, FaEyeSlash } from "react-icons/fa";
 import { ChevronDown } from "lucide-react";
 import baseUrl from "../api/api";
 import { useSidebar } from "../hooks/useSidebar.js";
+import { useKeyboardFormNav } from "../hooks/useKeyboardFormNav";
 import Header from "../components/Header.jsx";
 
 const ResetUserPassword = () => {
     const isSidebarOpen = useSidebar();
+    const formContainerRef = useRef(null);
     const [users, setUsers] = useState([]);
     const [showUserDropdown, setShowUserDropdown] = useState(false);
     const [userSearch, setUserSearch] = useState("");
@@ -87,13 +89,20 @@ const ResetUserPassword = () => {
         }
     };
 
+    useKeyboardFormNav({
+        containerRef: formContainerRef,
+        onSave: () => handleReset({ preventDefault: () => {} }),
+        enabled: !loading,
+        autoFocusFirst: true,
+    });
+
     return (
-        <div className="min-h-screen bg-[#FFFFFF]">
+        <div ref={formContainerRef} data-kb-form="true" className="min-h-screen bg-[#FFFFFF]">
             <Header title="Reset Password" />
 
             <div className={`transition-all duration-300 ${isSidebarOpen ? 'ml-[240px]' : 'ml-0'}`}>
                 {/* Clean Page Title Header */}
-                <div className="bg-white px-8 py-4 border-b border-[#E5E5E5] flex items-center justify-between">
+                <div className="bg-white px-8 py-4 border-b border-[#E5E5E5] flex items-center justify-between gap-4">
                     <h1 className="text-[18px] font-semibold text-[#212121]">Reset User Password</h1>
                 </div>
 

@@ -5,6 +5,7 @@ import SingleImageUpload from "../components/SingleImageUpload";
 import baseUrl from "../api/api";
 import { FiInfo } from "react-icons/fi";
 import useSidebar from "../hooks/useSidebar";
+import { useKeyboardFormNav } from "../hooks/useKeyboardFormNav";
 
 import { appSelectStyles } from "../components/AppSelect.jsx";
 const baseExpenseCats = [
@@ -34,6 +35,7 @@ const baseIncomeCats = [
 
 const SecurityReturn = () => {
   const isSidebarOpen = useSidebar();
+  const formContainerRef = useRef(null);
   const currentusers = JSON.parse(localStorage.getItem("rootfinuser")) || {};
   const isAdmin = (currentusers.power || "").toLowerCase() === "admin";
 
@@ -148,10 +150,19 @@ const SecurityReturn = () => {
     }
   };
 
-  // Note: Form already handles Enter key via onSubmit, no need for hook
+  useKeyboardFormNav({
+    containerRef: formContainerRef,
+    onSave: () => {
+      if (!isSubmitting) {
+        handleSubmit({ preventDefault: () => {} });
+      }
+    },
+    enabled: !isSubmitting,
+    autoFocusFirst: false,
+  });
 
   return (
-    <div>
+    <div ref={formContainerRef} data-kb-form="true">
       <Header title="Income & Expenses" />
       <div className="ml-[290px] mt-[80px]">
         <form onSubmit={handleSubmit}>

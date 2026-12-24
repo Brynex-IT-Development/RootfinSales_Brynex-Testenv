@@ -9,7 +9,9 @@ import useSidebar from "../hooks/useSidebar";
 import Header from "../components/Header";
 
 import AppSelect from "../components/AppSelect.jsx";
-import { storeNameOptions, useActiveStores, getUserStoreName } from "../utils/storeService.js";
+import { storeNameOptions, useActiveStores, getUserStoreName, findStore, isWarehouseStore } from "../utils/storeService.js";
+import { isAdminOrSuperAdmin, isWarehouseAdmin } from "../utils/roleUtils.js";
+import { useKeyboardFormNav } from "../hooks/useKeyboardFormNav";
 // Vendor Credit Number Preferences Modal Component
 const CreditNumberPreferencesModal = ({ isOpen, onClose, onSave, currentPrefix, currentNextNumber, autoGenerate, restartYearly }) => {
   const [localAutoGenerate, setLocalAutoGenerate] = useState(autoGenerate);
@@ -236,14 +238,25 @@ const VendorDropdown = ({ value, onChange, onNewVendor }) => {
       setLoading(true);
       try {
         const userStr = localStorage.getItem("rootfinuser");
-        const user = userStr ? JSON.parse(userStr) : null;
-        const userId = user?._id || user?.id || user?.email || user?.locCode || null;
+        let user = null;
+        try {
+          user = userStr ? JSON.parse(userStr) : null;
+        } catch {
+          user = null;
+        }
+        const userId = user?.email || user?._id || user?.id || user?.locCode || null;
+        const userPower = user?.power || "";
+        const locCode = user?.locCode || "";
         
         let vendorsFromAPI = [];
         
-        if (userId) {
+        if (userId || locCode) {
           try {
-            const response = await fetch(`${API_URL}/api/purchase/vendors?userId=${userId}`);
+            const params = new URLSearchParams();
+            if (userId) params.append("userId", String(userId));
+            if (userPower) params.append("userPower", userPower);
+            if (locCode) params.append("locCode", locCode);
+            const response = await fetch(`${API_URL}/api/purchase/vendors?${params.toString()}`);
             if (response.ok) {
               const data = await response.json();
               vendorsFromAPI = Array.isArray(data) ? data : [];
@@ -940,17 +953,40 @@ const NewVendorCreditForm = ({ creditId, isEditMode = false }) => {
   const { stores: backendStores } = useActiveStores();
   const isSidebarOpen = useSidebar();
   const navigate = useNavigate();
+  const formContainerRef = useRef(null);
   const API_URL = baseUrl?.baseUrl?.replace(/\/$/, "") || "http://localhost:7000";
+  const currentUser = (() => {
+    try {
+      const raw = localStorage.getItem("rootfinuser");
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  })();
+  const isAdminOrWarehouseUser = Boolean(
+    isAdminOrSuperAdmin(currentUser) ||
+      isWarehouseAdmin(currentUser) ||
+      isWarehouseStore(currentUser?.locCode, backendStores)
+  );
   const [selectedVendor, setSelectedVendor] = useState(null);
   const [branch, setBranch] = useState("");
-  // Default a new credit to the user's own store, else the first backend store.
+  const [warehouse, setWarehouse] = useState("");
+  // Default (and lock for store-level users) branch & warehouse to own store.
   useEffect(() => {
-    if (branch || isEditMode || backendStores.length === 0) return;
-    let own = "";
-    try { own = JSON.parse(localStorage.getItem("rootfinuser") || "{}")?.storeName || ""; } catch { /* ignore */ }
-    const match = backendStores.find((s) => (s.locName || "").toLowerCase() === own.toLowerCase());
-    setBranch(match?.locName || backendStores[0].locName || "");
-  }, [backendStores, branch, isEditMode]);
+    if (backendStores.length === 0) return;
+    const ownStore = findStore(currentUser?.locCode, backendStores) ||
+      findStore(getUserStoreName(currentUser, backendStores), backendStores);
+    if (!isAdminOrWarehouseUser) {
+      const canonical = ownStore?.locName || getUserStoreName(currentUser, backendStores) || "";
+      if (canonical) {
+        if (branch !== canonical) setBranch(canonical);
+        if (warehouse !== canonical) setWarehouse(canonical);
+      }
+      return;
+    }
+    if (branch || isEditMode) return;
+    setBranch(ownStore?.locName || backendStores[0].locName || "");
+  }, [backendStores, branch, warehouse, isEditMode, isAdminOrWarehouseUser]);
   const [creditNoteNumber, setCreditNoteNumber] = useState("");
   const [creditNoteNumberLoading, setCreditNoteNumberLoading] = useState(false);
   const [orderNumber, setOrderNumber] = useState("");
@@ -981,7 +1017,6 @@ const NewVendorCreditForm = ({ creditId, isEditMode = false }) => {
   });
   const [subject, setSubject] = useState("");
   const [reverseCharge, setReverseCharge] = useState(false);
-  const [warehouse, setWarehouse] = useState("");
   const [atTransactionLevel, setAtTransactionLevel] = useState("At Transaction Level");
   const [notes, setNotes] = useState("");
   const [discount, setDiscount] = useState({ value: "0", type: "%" });
@@ -1825,8 +1860,17 @@ const NewVendorCreditForm = ({ creditId, isEditMode = false }) => {
     }
   };
 
+  // Rapid keyboard-first flow: Enter -> next field | ↑↓+Enter -> dropdown | S / Ctrl+S -> Save
+  useKeyboardFormNav({
+    containerRef: formContainerRef,
+    onSave: () => handleSaveCredit("open"),
+    onSaveDraft: () => handleSaveCredit("draft"),
+    enabled: !saving && !showNumberPreferencesModal,
+    autoFocusFirst: !isEditMode,
+  });
+
   return (
-    <div className="invoice-page-wrapper min-h-screen bg-[#FAFAFA] text-[#212121]">
+    <div ref={formContainerRef} data-kb-form="true" className="invoice-page-wrapper min-h-screen bg-[#FAFAFA] text-[#212121]">
       <Header title={isEditMode ? "Edit Purchase Return" : "Add Purchase Return"} />
       <div className={`transition-all duration-300 ${isSidebarOpen ? 'ml-[240px]' : 'ml-0'}`}>
         {/* Clean Page Title Header */}
@@ -1834,13 +1878,15 @@ const NewVendorCreditForm = ({ creditId, isEditMode = false }) => {
           <h1 className="text-[18px] font-semibold text-[#1B1B1B]">
             {isEditMode ? "Edit Purchase Return" : "New Purchase Return"}
           </h1>
-          <Link
-            to="/purchase/vendor-credits"
-            className="inline-flex items-center gap-1.5 h-[38px] px-4 rounded-[10px] border border-[#E5E5E5] bg-white hover:bg-[#FAFAFA] text-[13px] font-medium text-[#F2572B] transition-colors"
-          >
-            <X size={14} className="text-[#F2572B]" />
-            <span>Close</span>
-          </Link>
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <Link
+              to="/purchase/vendor-credits"
+              className="inline-flex items-center gap-1.5 h-[38px] px-4 rounded-[10px] border border-[#E5E5E5] bg-white hover:bg-[#FAFAFA] text-[13px] font-medium text-[#F2572B] transition-colors"
+            >
+              <X size={14} className="text-[#F2572B]" />
+              <span>Close</span>
+            </Link>
+          </div>
         </div>
 
         <div className="p-5 md:p-6 space-y-5">
@@ -1860,12 +1906,16 @@ const NewVendorCreditForm = ({ creditId, isEditMode = false }) => {
 
               <div>
                 <Label>Branch</Label>
-                <Select value={branch} onChange={(e) => setBranch(e.target.value)}>
-                  {!branch && <option value="">Select a branch</option>}
-                  {storeNameOptions(backendStores, branch).map((name) => (
-                    <option key={name} value={name}>{name}</option>
-                  ))}
-                </Select>
+                {isAdminOrWarehouseUser ? (
+                  <Select value={branch} onChange={(e) => setBranch(e.target.value)}>
+                    {!branch && <option value="">Select a branch</option>}
+                    {storeNameOptions(backendStores, branch).map((name) => (
+                      <option key={name} value={name}>{name}</option>
+                    ))}
+                  </Select>
+                ) : (
+                  <Input value={branch} readOnly className="bg-[#F4F4F5] text-[#525252] cursor-not-allowed" title="Scoped to your store" />
+                )}
               </div>
 
               <div>
@@ -1954,12 +2004,16 @@ const NewVendorCreditForm = ({ creditId, isEditMode = false }) => {
 
               <div>
                 <Label>Warehouse</Label>
-                <Select value={warehouse} onChange={(e) => setWarehouse(e.target.value)}>
-                  <option value="">Select a warehouse</option>
-                  {storeNameOptions(backendStores, warehouse).map((name) => (
-                    <option key={name} value={name}>{name}</option>
-                  ))}
-                </Select>
+                {isAdminOrWarehouseUser ? (
+                  <Select value={warehouse} onChange={(e) => setWarehouse(e.target.value)}>
+                    <option value="">Select a warehouse</option>
+                    {storeNameOptions(backendStores, warehouse).map((name) => (
+                      <option key={name} value={name}>{name}</option>
+                    ))}
+                  </Select>
+                ) : (
+                  <Input value={warehouse} readOnly className="bg-[#F4F4F5] text-[#525252] cursor-not-allowed" title="Scoped to your store" />
+                )}
               </div>
 
               <div>

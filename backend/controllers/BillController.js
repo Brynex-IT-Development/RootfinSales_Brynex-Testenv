@@ -5,7 +5,7 @@ import Vendor from "../model/Vendor.js";
 import mongoose from "mongoose";
 import { logVendorActivity, getOriginatorName } from "../utils/vendorHistoryLogger.js";
 import { updateMonthlyStockForPurchase } from "../utils/monthlyStockTracking.js";
-import { getStores, isWarehouseStore, mapLocNameToWarehouse, sameStore } from "../utils/storeResolver.js";
+import { getStores, isWarehouseStore, mapLocNameToWarehouse, sameStore, storeName as resolveStoreName } from "../utils/storeResolver.js";
 import { isAdminUserId } from "../utils/adminUsers.js";
 import { sendBillsEmail, isEmailConfigured } from "../utils/emailService.js";
 
@@ -13,7 +13,7 @@ import { sendBillsEmail, isEmailConfigured } from "../utils/emailService.js";
 const matchesWarehouse = (itemWarehouse, targetWarehouse) => sameStore(itemWarehouse, targetWarehouse);
 
 // Helper function to add stock for items in bills (similar to purchase receive)
-const addItemStock = async (itemIdValue, quantity, warehouseName, itemName = null, itemGroupId = null, itemSku = null) => {
+const addItemStock = async (itemIdValue, quantity, warehouseName, itemName = null, itemGroupId = null, itemSku = null, itemMeta = null) => {
   // Use default warehouse if not provided
   const targetWarehouse = warehouseName?.trim() || "Warehouse";
   console.log(`📦 addItemStock: targetWarehouse="${targetWarehouse}", qty=${quantity}, itemName="${itemName}"`);
@@ -277,9 +277,21 @@ const addItemStock = async (itemIdValue, quantity, warehouseName, itemName = nul
   if (itemName && itemName.trim() !== "") {
     try {
       console.log(`📦 Auto-creating standalone item "${itemName}" with stock ${quantity} in warehouse "${targetWarehouse}"`);
+      const costPrice = parseFloat(itemMeta?.rate) || parseFloat(itemMeta?.costPrice) || 0;
+      const sellingPrice = parseFloat(itemMeta?.sellingPrice) || 0;
+      const mrp = parseFloat(itemMeta?.mrp) || sellingPrice || 0;
       const newShoeItem = await ShoeItem.create({
         itemName: itemName.trim(),
-        sku: itemSku || "",
+        sku: itemSku || itemMeta?.sku || itemMeta?.itemSku || "",
+        itemCode: itemMeta?.itemCode || "",
+        hsnCode: itemMeta?.hsnCode || "",
+        size: itemMeta?.size || "",
+        costPrice,
+        sellingPrice,
+        mrp,
+        returnable: Boolean(itemMeta?.returnable),
+        taxRateIntra: itemMeta?.tax || itemMeta?.taxCode || "",
+        image: itemMeta?.image || "",
         unit: "PCS",
         trackInventory: true,
         sellable: true,
@@ -824,8 +836,10 @@ const applyBillEffects = async (bill, { direction, warehouseName, items, finalTo
       const qty = parseFloat(item.quantity) || 0;
       if (qty <= 0) continue;
       try {
-        const fn = direction === "add" ? addItemStock : reduceItemStock;
-        const result = await fn(item.itemId, qty, warehouseName, item.itemName, item.itemGroupId, item.itemSku);
+        const result =
+          direction === "add"
+            ? await addItemStock(item.itemId, qty, warehouseName, item.itemName, item.itemGroupId, item.itemSku || item.sku, item)
+            : await reduceItemStock(item.itemId, qty, warehouseName, item.itemName, item.itemGroupId, item.itemSku || item.sku);
         if (!result?.success) errors.push(`Item ${item.itemName || item.itemId}: ${result?.message || "Unknown error"}`);
       } catch (error) {
         errors.push(`Item ${item.itemName || item.itemId}: ${error.message}`);
@@ -1022,9 +1036,16 @@ export const createBill = async (req, res) => {
   try {
     const billData = req.body;
     
-    // Validate required fields
-    if (!billData.billNumber || !billData.vendorName || !billData.userId) {
+    // Validate required fields (drafts can be auto-saved before vendor is picked)
+    const isDraftBill = (billData.status || "draft").toString().toLowerCase() === "draft";
+    if (!billData.billNumber || !billData.userId || (!isDraftBill && !billData.vendorName)) {
       return res.status(400).json({ message: "Bill number, vendor name, and userId are required" });
+    }
+    if (!billData.vendorName) {
+      billData.vendorName = "";
+    }
+    if (!billData.billDate) {
+      billData.billDate = new Date();
     }
     
     // vendorId is now a UUID string from PostgreSQL Vendor (optional field)
@@ -1147,22 +1168,30 @@ export const getBills = async (req, res) => {
     
     // If admin has switched to a specific store (not Warehouse), filter by that store
     const isAdminViewingSpecificStore = isAdmin && warehouse && warehouse !== "All Stores";
-    
-    if ((!isAdmin || isAdminViewingSpecificStore) && warehouse) {
-      // Check warehouse, branch, or locCode fields for compatibility with old bills
-      query.$or = [
-        { warehouse: warehouse },
-        { branch: warehouse },
-        { locCode: warehouse }
-      ];
-      console.log(`💰 Filtering bills for warehouse: ${warehouse}`);
-    } else if (!isAdmin && userId) {
-      const userIdStr = userId.toString();
-      // Use email as primary identifier - case insensitive match
-      if (userIdStr.includes('@')) {
-        query.userId = { $regex: `^${userIdStr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' };
-      } else {
-        query.userId = userIdStr;
+    const effectiveStoreName = warehouse || (locCode ? resolveStoreName(locCode) : "");
+
+    if (!isAdmin || isAdminViewingSpecificStore) {
+      const storeOr = [];
+      if (effectiveStoreName && effectiveStoreName !== "All Stores") {
+        storeOr.push(
+          { warehouse: effectiveStoreName },
+          { branch: effectiveStoreName },
+          { locCode: effectiveStoreName }
+        );
+      }
+      if (!isAdmin && locCode) {
+        storeOr.push({ locCode: String(locCode) });
+      }
+      if (storeOr.length > 0) {
+        query.$or = storeOr;
+        console.log(`💰 Filtering bills for store:`, storeOr);
+      } else if (!isAdmin && userId) {
+        const userIdStr = userId.toString();
+        if (userIdStr.includes('@')) {
+          query.userId = { $regex: `^${userIdStr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' };
+        } else {
+          query.userId = userIdStr;
+        }
       }
     }
     // If admin, no userId filter - show all bills

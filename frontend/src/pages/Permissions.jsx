@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
+import { useKeyboardFormNav } from "../hooks/useKeyboardFormNav";
 import { Navigate, useNavigate } from "react-router-dom";
 import {
     ShieldCheck,
@@ -58,6 +59,7 @@ const MODULE_ICONS = {
 const Permissions = () => {
     const navigate = useNavigate();
     const isSidebarOpen = useSidebar();
+    const formContainerRef = useRef(null);
 
     // Only list pages included in the subscription (hidden ones are set on /subscriptionadmin)
     const { hiddenPages, isHidden } = useHiddenPages();
@@ -322,6 +324,13 @@ const Permissions = () => {
         }
     };
 
+    useKeyboardFormNav({
+        containerRef: formContainerRef,
+        onSave: () => handleSave(),
+        enabled: Boolean(isAuthorized) && !saving,
+        autoFocusFirst: false,
+    });
+
     if (!isAuthorized) {
         return <Navigate to="/" replace />;
     }
@@ -329,7 +338,7 @@ const Permissions = () => {
     const currentRolePerms = allPermissions[activeTab] || getDefaultPermissionsForRole(activeTab);
 
     return (
-        <div className="min-h-screen bg-[#FFFFFF]">
+        <div ref={formContainerRef} data-kb-form="true" className="min-h-screen bg-[#FFFFFF]">
             <Header title="Permissions" />
 
             <div className={`transition-all duration-300 ${isSidebarOpen ? "ml-[240px]" : "ml-0"}`}>

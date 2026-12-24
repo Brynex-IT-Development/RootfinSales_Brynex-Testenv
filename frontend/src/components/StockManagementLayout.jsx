@@ -1,6 +1,8 @@
+import { useRef } from "react";
 import { ChevronLeft, Plus, Trash2 } from "lucide-react";
 import Header from "./Header";
 import AppSelect from "./AppSelect.jsx";
+import { useKeyboardFormNav } from "../hooks/useKeyboardFormNav";
 
 // Compact dropdown for table rows (32px high, 13px text)
 const compactSelectStyles = {
@@ -52,13 +54,22 @@ const StockManagementLayout = ({
   onCopyToAll,
   onSave,
 }) => {
+  const formContainerRef = useRef(null);
   const totalStock = stockRows.reduce((sum, r) => sum + (parseFloat(r.openingStock) || 0), 0);
   const selectedStores = stockRows.map((r) => r.warehouse).filter(Boolean);
   const allStoresUsed = warehouses.length > 0 && selectedStores.length >= warehouses.length;
   const details = [sku && { label: "SKU", value: sku }, ...meta].filter(Boolean);
 
+  useKeyboardFormNav({
+    containerRef: formContainerRef,
+    onSave,
+    onAddRow: !allStoresUsed ? onAddRow : undefined,
+    enabled: !loading,
+    autoFocusFirst: false,
+  });
+
   return (
-    <div className="min-h-screen bg-[#FAFAFA] text-[#212121]">
+    <div ref={formContainerRef} data-kb-form="true" className="min-h-screen bg-[#FAFAFA] text-[#212121]">
       <Header title="Stock Management" />
       <div className={`transition-all duration-300 ${isSidebarOpen ? "ml-[240px]" : "ml-0"}`}>
         {/* Title bar */}

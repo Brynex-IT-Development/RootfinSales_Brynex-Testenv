@@ -1,6 +1,7 @@
 import { Routes, Route, useLocation, Navigate, useNavigate } from "react-router-dom";
 import { useEffect, useRef, useState } from "react";
 import usePreventNumberInputScroll from "./hooks/usePreventNumberInputScroll";
+import { resolveNewRouteForPath } from "./hooks/useKeyboardFormNav";
 import RootfinLoader from "./components/RootfinLoader.jsx";
 import { RootfinDialogHost } from "./components/RootfinModal.jsx";
 import Dashboard from "./pages/Dashboard.jsx";
@@ -86,6 +87,9 @@ import Expenses from "./pages/Expenses.jsx";
 import IncomeExpenseReport from "./pages/IncomeExpenseReport.jsx";
 import RecordExpenses from "./pages/RecordExpenses.jsx";
 import DirectIndirectExpenses from "./pages/DirectIndirectExpenses.jsx";
+import LoyaltyPoints from "./pages/LoyaltyPoints.jsx";
+import GiftCards from "./pages/GiftCards.jsx";
+import Vouchers from "./pages/Vouchers.jsx";
 import { isWarehouseStore } from "./utils/storeService";
 
 const App = () => {
@@ -182,8 +186,29 @@ const App = () => {
 
       // Only process if user is logged in
       if (!currentuser) return;
+      // Do not trigger navigation shortcuts while a modal or dropdown menu is open
+      if (
+        document.querySelector(
+          '.rf-modal-backdrop, [data-kb-modal="true"], [data-kb-dropdown-menu="true"], .rf-select__menu'
+        )
+      ) {
+        return;
+      }
 
       const key = e.key.toLowerCase();
+
+      // Single-key "N": open the New Bill / New Purchase Order / New Purchase Return / New Invoice
+      // page corresponding to the current module (when not typing and no modifier key is pressed)
+      if (key === "n" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+        const targetNewRoute = resolveNewRouteForPath(location.pathname);
+        if (targetNewRoute && !isHiddenBySubscription(targetNewRoute) && hasSubpage(targetNewRoute)) {
+          e.preventDefault();
+          e.stopPropagation();
+          keySequenceRef.current = '';
+          navigate(targetNewRoute);
+          return;
+        }
+      }
 
       // Clear timeout if it exists
       if (sequenceTimeoutRef.current) {
@@ -218,7 +243,7 @@ const App = () => {
         sequenceTimeoutRef.current = null;
       }
     };
-  }, [navigate, currentuser]);
+  }, [navigate, currentuser, location.pathname, isHiddenBySubscription, hasSubpage]);
 
   // Initial page reload splash screen with animated RootFin upward-growing arrow
   const [showSplash, setShowSplash] = useState(true);
@@ -350,6 +375,11 @@ const App = () => {
           <Route path="/reports/aging" element={currentuser ? <InventoryAgingReport /> : <Navigate to="/login" />} />
           <Route path="/reports/income-expense" element={currentuser ? <IncomeExpenseReport /> : <Navigate to="/login" />} />
           
+          {/* Offers */}
+          <Route path="/offers/loyalty-points" element={<RequireLogin><LoyaltyPoints /></RequireLogin>} />
+          <Route path="/offers/gift-cards" element={<RequireLogin><GiftCards /></RequireLogin>} />
+          <Route path="/offers/vouchers" element={<RequireLogin><Vouchers /></RequireLogin>} />
+
           {/* Reorder Alerts */}
           <Route path="/inventory/reorder-alerts" element={<RequireLogin><ReorderAlerts /></RequireLogin>} />
 

@@ -10,6 +10,7 @@ import { findStore, locCodeForStore, storeNameOptions, useActiveStores } from ".
 import useSidebar from "../hooks/useSidebar";
 import Header from "../components/Header.jsx";
 import AppSelect from "../components/AppSelect.jsx";
+import { useKeyboardFormNav, focusNextField, focusAndSelectField } from "../hooks/useKeyboardFormNav";
 // Utility function to round to 2 decimal places without floating-point errors
 // This fixes issues like 9999.99 showing as 9999.989999 or 100.01 instead of 100.00
 const round2 = (num) => {
@@ -243,12 +244,26 @@ const ItemDropdown = ({ rowId, value, onChange, warehouse, onNewItem, isStoreUse
     };
   }, [isOpen]);
 
+  const [highlightedIndex, setHighlightedIndex] = useState(0);
+  const optionRefs = useRef([]);
+  const suppressFocusOpenRef = useRef(false);
+
   const filteredItems = items.filter((item) => {
     const searchLower = searchTerm.toLowerCase();
     const itemName = (item.itemName || "").toLowerCase();
     const sku = (item.sku || "").toLowerCase();
     return itemName.includes(searchLower) || sku.includes(searchLower);
   });
+
+  useEffect(() => {
+    setHighlightedIndex(0);
+  }, [searchTerm, isOpen]);
+
+  useEffect(() => {
+    if (isOpen && optionRefs.current[highlightedIndex]) {
+      optionRefs.current[highlightedIndex].scrollIntoView({ block: "nearest" });
+    }
+  }, [highlightedIndex, isOpen]);
 
   // Auto-select when only one item matches (for barcode scanning)
   useEffect(() => {
@@ -264,18 +279,90 @@ const ItemDropdown = ({ rowId, value, onChange, warehouse, onNewItem, isStoreUse
       // Auto-select after 300ms to ensure user finished typing
       const timer = setTimeout(() => {
         console.log(`✅ INVOICE AUTO-SELECTING single match:`, filteredItems[0]);
-        handleSelectItem(filteredItems[0]);
+        handleSelectItem(filteredItems[0], true);
       }, 300);
       
       return () => clearTimeout(timer);
     }
   }, [isOpen, searchTerm, filteredItems, selectedItem]);
 
-  const handleSelectItem = (item) => {
+  const handleSelectItem = (item, moveNext = false) => {
     onChange(item);
     setSelectedItem(item);
     setIsOpen(false);
     setSearchTerm("");
+    if (moveNext && buttonRef.current) {
+      setTimeout(() => {
+        focusNextField(buttonRef.current, null, 1);
+      }, 0);
+    }
+  };
+
+  const getItemAvailableStockForNav = (item) => {
+    if (!item?.warehouseStocks || !Array.isArray(item.warehouseStocks)) return 0;
+    const isWh = warehouse && warehouse.toLowerCase().trim() === "warehouse";
+    if (isWh || !warehouse) {
+      return item.warehouseStocks.reduce(
+        (sum, ws) => sum + Math.max(0, parseFloat(ws.availableForSale) || parseFloat(ws.stockOnHand) || 0),
+        0
+      );
+    }
+    const targetLower = mapLocNameToWarehouse(warehouse).toLowerCase().trim();
+    const match = item.warehouseStocks.find((ws) => {
+      if (!ws.warehouse) return false;
+      const wsLower = mapLocNameToWarehouse(ws.warehouse.toString()).toLowerCase().trim();
+      if (isStoreUser && wsLower === "warehouse") return false;
+      return wsLower === targetLower || wsLower.includes(targetLower) || targetLower.includes(wsLower);
+    });
+    return match ? Math.max(0, parseFloat(match.availableForSale) || parseFloat(match.stockOnHand) || 0) : 0;
+  };
+
+  const handleItemDropdownKeyDown = (e) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (filteredItems.length > 0) {
+        setHighlightedIndex((prev) => (prev + 1) % filteredItems.length);
+      }
+      return;
+    }
+    if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (filteredItems.length > 0) {
+        setHighlightedIndex((prev) => (prev - 1 + filteredItems.length) % filteredItems.length);
+      }
+      return;
+    }
+    if (e.key === "Enter") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.shiftKey) {
+        setIsOpen(false);
+        suppressFocusOpenRef.current = true;
+        focusNextField(buttonRef.current, null, -1);
+        return;
+      }
+      if (filteredItems.length > 0) {
+        const chosen = filteredItems[highlightedIndex] || filteredItems[0];
+        if (chosen && getItemAvailableStockForNav(chosen) > 0) {
+          handleSelectItem(chosen, true);
+        } else {
+          // Pick first in-stock item if highlighted one is out of stock
+          const firstInStock = filteredItems.find((it) => getItemAvailableStockForNav(it) > 0);
+          if (firstInStock) handleSelectItem(firstInStock, true);
+        }
+      } else if (selectedItem) {
+        setIsOpen(false);
+        setTimeout(() => focusNextField(buttonRef.current, null, 1), 0);
+      }
+      return;
+    }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      setIsOpen(false);
+      suppressFocusOpenRef.current = true;
+      buttonRef.current?.focus();
+    }
   };
 
   const getStockInWarehouse = (item, targetWarehouse, isStoreUserParam = false) => {
@@ -308,6 +395,7 @@ const ItemDropdown = ({ rowId, value, onChange, warehouse, onNewItem, isStoreUse
   const dropdownPortal = isOpen ? (
     <div
       ref={dropdownRef}
+      data-kb-dropdown-menu="true"
       style={{
         position: "fixed",
         top: dropdownPos.top,
@@ -324,6 +412,7 @@ const ItemDropdown = ({ rowId, value, onChange, warehouse, onNewItem, isStoreUse
             type="text"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
+            onKeyDown={handleItemDropdownKeyDown}
             placeholder="Search items..."
             className="h-7 w-full border-none bg-transparent text-sm text-[#111827] outline-none placeholder:text-[#9ca3af]"
             onClick={(e) => e.stopPropagation()}
@@ -338,7 +427,7 @@ const ItemDropdown = ({ rowId, value, onChange, warehouse, onNewItem, isStoreUse
               {searchTerm ? "No items found" : warehouse ? `No items available in ${warehouse}` : "No items available"}
             </div>
           ) : (
-            filteredItems.map((item) => {
+            filteredItems.map((item, idx) => {
               // Get available stock - use availableForSale directly (same as item details page)
               const getAvailableStock = (item, targetWarehouse, isStoreUserParam = false) => {
                 if (!item.warehouseStocks || !Array.isArray(item.warehouseStocks) || !targetWarehouse) return 0;
@@ -391,13 +480,22 @@ const ItemDropdown = ({ rowId, value, onChange, warehouse, onNewItem, isStoreUse
               // Get group name if item is from a group
               const groupName = item.groupName || item.group?.name || (item.itemGroupId ? "Group: undefined" : null);
               
+              const isHighlighted = idx === highlightedIndex;
               return (
                 <div
                   key={item._id}
-                  onClick={() => !isOutOfStock && handleSelectItem(item)}
+                  ref={(el) => { optionRefs.current[idx] = el; }}
+                  onMouseEnter={() => setHighlightedIndex(idx)}
+                  onClick={() => !isOutOfStock && handleSelectItem(item, true)}
                   className={`px-4 py-3 transition-colors border-b border-[#f1f5f9] last:border-0 ${
                     isOutOfStock ? "opacity-40 cursor-not-allowed" : "cursor-pointer"
-                  } ${isSelected ? "bg-[#f0f4ff]" : "hover:bg-[#f8fafc]"}`}
+                  } ${
+                    isHighlighted
+                      ? "bg-[#FDE3D9]/60 ring-1 ring-inset ring-[#F2572B]"
+                      : isSelected
+                      ? "bg-[#f0f4ff]"
+                      : "hover:bg-[#f8fafc]"
+                  }`}
                 >
                   <div className="flex items-center justify-between gap-4">
                     <div className="flex-1 min-w-0">
@@ -445,6 +543,8 @@ const ItemDropdown = ({ rowId, value, onChange, warehouse, onNewItem, isStoreUse
         <input
           ref={buttonRef}
           type="text"
+          data-invoice-row-first={rowId}
+          data-kb-custom-enter="true"
           value={selectedItem ? (selectedItem.itemName || "") : searchTerm}
           onChange={(e) => {
             const inputValue = e.target.value;
@@ -463,12 +563,45 @@ const ItemDropdown = ({ rowId, value, onChange, warehouse, onNewItem, isStoreUse
             }
           }}
           onFocus={() => {
-            if (!isOpen) {
+            if (suppressFocusOpenRef.current) {
+              suppressFocusOpenRef.current = false;
+              return;
+            }
+            if (!isOpen && !selectedItem) {
               setIsOpen(true);
               updatePos();
             }
           }}
-          placeholder="Type of click to select an item"
+          onKeyDown={(e) => {
+            if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+              e.preventDefault();
+              if (!isOpen) {
+                setIsOpen(true);
+                updatePos();
+              } else {
+                handleItemDropdownKeyDown(e);
+              }
+            } else if (e.key === "Enter") {
+              e.preventDefault();
+              e.stopPropagation();
+              if (e.shiftKey) {
+                setIsOpen(false);
+                focusNextField(buttonRef.current, null, -1);
+              } else if (isOpen && filteredItems.length > 0 && !selectedItem) {
+                handleItemDropdownKeyDown(e);
+              } else if (selectedItem) {
+                setIsOpen(false);
+                focusNextField(buttonRef.current, null, 1);
+              } else {
+                setIsOpen(true);
+                updatePos();
+              }
+            } else if (e.key === "Escape" && isOpen) {
+              e.preventDefault();
+              setIsOpen(false);
+            }
+          }}
+          placeholder="Type or click to select an item"
           className="w-full h-9 rounded-none border border-[#e5e7eb] bg-white px-2.5 text-xs text-[#111827] placeholder:text-[#9ca3af] focus:border-[#F46A43] focus:outline-none transition-colors"
         />
       </div>
@@ -521,7 +654,9 @@ const TaxDropdown = ({ rowId, value, onChange, taxOptions, nonTaxableOptions, on
     left: 0,
     width: 0,
   });
-  const [highlightedIndex, setHighlightedIndex] = useState(-1);
+  const [highlightedIndex, setHighlightedIndex] = useState(0);
+  const optionRefs = useRef([]);
+  const suppressFocusOpenRef = useRef(false);
 
   useEffect(() => {
     if (value) {
@@ -590,11 +725,29 @@ const TaxDropdown = ({ rowId, value, onChange, taxOptions, nonTaxableOptions, on
   const filteredTaxOptions = taxOptions.filter((tax) =>
     tax.display.toLowerCase().includes(searchTerm.toLowerCase())
   );
+  const flatNavTaxes = [...nonTaxableOptions, ...filteredTaxOptions];
 
-  const handleSelectTax = (taxId) => {
+  useEffect(() => {
+    const selectedIdx = flatNavTaxes.findIndex((t) => t.id === value);
+    setHighlightedIndex(selectedIdx >= 0 ? selectedIdx : 0);
+  }, [searchTerm, isOpen, value]);
+
+  useEffect(() => {
+    if (isOpen && optionRefs.current[highlightedIndex]) {
+      optionRefs.current[highlightedIndex].scrollIntoView({ block: "nearest" });
+    }
+  }, [highlightedIndex, isOpen]);
+
+  const handleSelectTax = (taxId, moveNext = false) => {
     onChange(taxId);
     setIsOpen(false);
     setSearchTerm("");
+    if (moveNext && buttonRef.current) {
+      const triggerBtn = buttonRef.current.querySelector("button") || buttonRef.current;
+      setTimeout(() => {
+        focusNextField(triggerBtn, null, 1);
+      }, 0);
+    }
   };
 
   const handleClearTax = (e) => {
@@ -603,9 +756,56 @@ const TaxDropdown = ({ rowId, value, onChange, taxOptions, nonTaxableOptions, on
     setSelectedTax(null);
   };
 
+  const handleTaxKeyDown = (e) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (flatNavTaxes.length > 0) {
+        setHighlightedIndex((prev) => (prev + 1) % flatNavTaxes.length);
+      }
+      return;
+    }
+    if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (flatNavTaxes.length > 0) {
+        setHighlightedIndex((prev) => (prev - 1 + flatNavTaxes.length) % flatNavTaxes.length);
+      }
+      return;
+    }
+    if (e.key === "Enter") {
+      e.preventDefault();
+      e.stopPropagation();
+      const triggerBtn = buttonRef.current?.querySelector("button") || buttonRef.current;
+      if (e.shiftKey) {
+        setIsOpen(false);
+        setSearchTerm("");
+        suppressFocusOpenRef.current = true;
+        focusNextField(triggerBtn, null, -1);
+        return;
+      }
+      if (flatNavTaxes.length > 0) {
+        const chosen = flatNavTaxes[highlightedIndex] || flatNavTaxes[0];
+        handleSelectTax(chosen.id, true);
+      } else {
+        setIsOpen(false);
+        setSearchTerm("");
+        setTimeout(() => focusNextField(triggerBtn, null, 1), 0);
+      }
+      return;
+    }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      setIsOpen(false);
+      setSearchTerm("");
+      suppressFocusOpenRef.current = true;
+      buttonRef.current?.querySelector("button")?.focus();
+    }
+  };
+
   const dropdownPortal = isOpen ? (
     <div
       ref={dropdownRef}
+      data-kb-dropdown-menu="true"
       style={{
         position: "fixed",
         top: dropdownPos.top,
@@ -623,6 +823,7 @@ const TaxDropdown = ({ rowId, value, onChange, taxOptions, nonTaxableOptions, on
             type="text"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
+            onKeyDown={handleTaxKeyDown}
             placeholder="Search..."
             className="flex-1 border-none bg-transparent text-xs text-[#111827] outline-none placeholder:text-[#9ca3af]"
             onClick={(e) => e.stopPropagation()}
@@ -637,11 +838,20 @@ const TaxDropdown = ({ rowId, value, onChange, taxOptions, nonTaxableOptions, on
               <div className="px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-[#9ca3af] bg-[#f9fafb]">
                 Non-Taxable
               </div>
-              {nonTaxableOptions.map((option) => (
-                <div key={option.id} onClick={() => handleSelectTax(option.id)}
+              {nonTaxableOptions.map((option, idx) => (
+                <div
+                  key={option.id}
+                  ref={(el) => { optionRefs.current[idx] = el; }}
+                  onMouseEnter={() => setHighlightedIndex(idx)}
+                  onClick={() => handleSelectTax(option.id, true)}
                   className={`px-3 py-2 text-xs cursor-pointer transition-colors ${
-                    value === option.id ? "bg-[#1e3a8a] text-white" : "text-[#374151] hover:bg-[#f3f4f6]"
-                  }`}>
+                    highlightedIndex === idx
+                      ? "bg-[#F2572B] text-white font-medium"
+                      : value === option.id
+                      ? "bg-[#1e3a8a] text-white"
+                      : "text-[#374151] hover:bg-[#f3f4f6]"
+                  }`}
+                >
                   {option.name}
                 </div>
               ))}
@@ -654,15 +864,27 @@ const TaxDropdown = ({ rowId, value, onChange, taxOptions, nonTaxableOptions, on
               <div className="px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-[#9ca3af] bg-[#f9fafb]">
                 Tax Groups
               </div>
-              {filteredTaxOptions.map((tax) => (
-                <div key={tax.id} onClick={() => handleSelectTax(tax.id)}
-                  className={`flex items-center justify-between px-3 py-2 text-xs cursor-pointer transition-colors ${
-                    value === tax.id ? "bg-[#1e3a8a] text-white" : "text-[#374151] hover:bg-[#f3f4f6]"
-                  }`}>
-                  <span>{tax.display}</span>
-                  {value === tax.id && <Check size={12} />}
-                </div>
-              ))}
+              {filteredTaxOptions.map((tax, idx) => {
+                const flatIdx = nonTaxableOptions.length + idx;
+                return (
+                  <div
+                    key={tax.id}
+                    ref={(el) => { optionRefs.current[flatIdx] = el; }}
+                    onMouseEnter={() => setHighlightedIndex(flatIdx)}
+                    onClick={() => handleSelectTax(tax.id, true)}
+                    className={`flex items-center justify-between px-3 py-2 text-xs cursor-pointer transition-colors ${
+                      highlightedIndex === flatIdx
+                        ? "bg-[#F2572B] text-white font-medium"
+                        : value === tax.id
+                        ? "bg-[#1e3a8a] text-white"
+                        : "text-[#374151] hover:bg-[#f3f4f6]"
+                    }`}
+                  >
+                    <span>{tax.display}</span>
+                    {value === tax.id && <Check size={12} />}
+                  </div>
+                );
+              })}
             </>
           )}
 
@@ -686,8 +908,39 @@ const TaxDropdown = ({ rowId, value, onChange, taxOptions, nonTaxableOptions, on
       <div className="relative w-full" ref={buttonRef}>
         <button
           type="button"
+          data-kb-trigger="true"
+          data-kb-custom-enter="true"
           onClick={toggleDropdown}
-          className="w-full h-9 rounded-none border border-[#e5e7eb] bg-white px-2.5 text-xs text-[#111827] hover:border-[#F46A43] focus:outline-none flex items-center justify-between gap-1 transition-colors overflow-hidden"
+          onFocus={() => {
+            if (suppressFocusOpenRef.current) {
+              suppressFocusOpenRef.current = false;
+              return;
+            }
+            if (!isOpen) {
+              updatePos();
+              setIsOpen(true);
+            }
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === " ") {
+              e.preventDefault();
+              e.stopPropagation();
+              updatePos();
+              setIsOpen(true);
+            } else if (e.key === "Enter") {
+              e.preventDefault();
+              e.stopPropagation();
+              if (e.shiftKey) {
+                focusNextField(e.currentTarget, null, -1);
+              } else if (selectedTax) {
+                focusNextField(e.currentTarget, null, 1);
+              } else {
+                updatePos();
+                setIsOpen(true);
+              }
+            }
+          }}
+          className="w-full h-9 rounded-none border border-[#e5e7eb] bg-white px-2.5 text-xs text-[#111827] hover:border-[#F46A43] focus:border-[#F46A43] focus:outline-none flex items-center justify-between gap-1 transition-colors overflow-hidden"
         >
           <span className="truncate text-left flex-1 text-[#374151] min-w-0 block">
             {selectedTax ? selectedTax.display || selectedTax.name : <span className="text-[#9ca3af]">Select Tax</span>}
@@ -704,6 +957,7 @@ const TaxDropdown = ({ rowId, value, onChange, taxOptions, nonTaxableOptions, on
 const SalesInvoiceCreate = () => {
   const isSidebarOpen = useSidebar();
   const { stores: backendStores } = useActiveStores();
+  const formContainerRef = useRef(null);
 
 
   const navigate = useNavigate();
@@ -817,6 +1071,23 @@ const SalesInvoiceCreate = () => {
   const [discount, setDiscount] = useState({ value: "0", type: "₹" });
   const [applyDiscountAfterTax, setApplyDiscountAfterTax] = useState(false);
   const [showDiscountSection, setShowDiscountSection] = useState(false);
+  // 5.9 Offers Module states (Voucher, Gift Card, Loyalty Points)
+  const [voucherCodeInput, setVoucherCodeInput] = useState("");
+  const [appliedVoucher, setAppliedVoucher] = useState(null);
+  const [voucherError, setVoucherError] = useState("");
+  const [voucherLoading, setVoucherLoading] = useState(false);
+  const [giftCardCodeInput, setGiftCardCodeInput] = useState("");
+  const [giftCardAmountInput, setGiftCardAmountInput] = useState("");
+  const [appliedGiftCard, setAppliedGiftCard] = useState(null);
+  const [giftCardError, setGiftCardError] = useState("");
+  const [giftCardLoading, setGiftCardLoading] = useState(false);
+  const [loyaltyInfo, setLoyaltyInfo] = useState({
+    availablePoints: 0,
+    availableValue: 0,
+    rule: { isEnabled: true, pointValue: 1, minRedeemPoints: 50, maxRedeemPercentOfBill: 50, earnPointsPerUnit: 1, spendAmountPerUnit: 100 },
+  });
+  const [loyaltyPointsInput, setLoyaltyPointsInput] = useState("");
+  const [loyaltyError, setLoyaltyError] = useState("");
   const [totalTaxAmount, setTotalTaxAmount] = useState("");
   const [tdsTcsType, setTdsTcsType] = useState("TDS"); // "TDS" or "TCS"
   const [tdsTcsTax, setTdsTcsTax] = useState("");
@@ -1166,13 +1437,73 @@ const SalesInvoiceCreate = () => {
 
     const adjustmentAmount = round2(parseFloat(adjustment) || 0);
 
-    // Calculate final total (for inclusive GST, tax is already in subTotal)
-    // finalTotal = subTotal (which includes tax) - discount - TDS/TCS + adjustment
-    const finalTotal = round2(subTotal - discountAmount - tdsTcsAmount + adjustmentAmount);
+    // 5.9 Offers Module deductions: Voucher discount -> Loyalty redemption -> Gift Card payment
+    const basePayableBeforeOffers = Math.max(0, round2(subTotal - discountAmount - tdsTcsAmount + adjustmentAmount));
+
+    let voucherDiscountAmount = 0;
+    if (appliedVoucher) {
+      if (appliedVoucher.discountType === "percentage") {
+        voucherDiscountAmount = round2((subTotal * (Number(appliedVoucher.discountValue) || 0)) / 100);
+        const cap = Number(appliedVoucher.maxDiscountAmount) || 0;
+        if (cap > 0 && voucherDiscountAmount > cap) voucherDiscountAmount = round2(cap);
+      } else {
+        voucherDiscountAmount = round2(Number(appliedVoucher.discountAmount ?? appliedVoucher.discountValue) || 0);
+      }
+      voucherDiscountAmount = Math.min(voucherDiscountAmount, basePayableBeforeOffers);
+    }
+
+    const afterVoucher = Math.max(0, round2(basePayableBeforeOffers - voucherDiscountAmount));
+
+    const lRule = loyaltyInfo?.rule || {};
+    const ptVal = Math.max(0.01, Number(lRule.pointValue) || 1);
+    const reqLoyaltyPts = Math.max(0, Math.floor(Number(loyaltyPointsInput) || 0));
+    const maxRedeemPct = Number(lRule.maxRedeemPercentOfBill) ?? 100;
+    const maxDiscountByPct =
+      maxRedeemPct > 0 && maxRedeemPct < 100 ? round2((afterVoucher * maxRedeemPct) / 100) : afterVoucher;
+    const maxPointsByBill = Math.floor(maxDiscountByPct / ptVal);
+    const validLoyaltyPts =
+      lRule.isEnabled !== false &&
+      reqLoyaltyPts > 0 &&
+      reqLoyaltyPts >= (Number(lRule.minRedeemPoints) || 0) &&
+      reqLoyaltyPts <= (Number(loyaltyInfo?.availablePoints) || 0) &&
+      reqLoyaltyPts <= maxPointsByBill
+        ? reqLoyaltyPts
+        : 0;
+    const loyaltyDiscountAmount = Math.min(afterVoucher, round2(validLoyaltyPts * ptVal));
+    const afterLoyalty = Math.max(0, round2(afterVoucher - loyaltyDiscountAmount));
+
+    let giftCardRedeemedAmount = 0;
+    if (appliedGiftCard && (Number(appliedGiftCard.availableBalance) || 0) > 0) {
+      const reqGc = Number(giftCardAmountInput) || 0;
+      const desiredGc = reqGc > 0 ? reqGc : Number(appliedGiftCard.availableBalance);
+      giftCardRedeemedAmount = round2(
+        Math.min(desiredGc, Number(appliedGiftCard.availableBalance), afterLoyalty)
+      );
+    }
+
+    // Calculate final total payable via Cash/UPI/Bank (for inclusive GST, tax is already in subTotal)
+    const finalTotal = Math.max(0, round2(afterLoyalty - giftCardRedeemedAmount));
+
+    // Preview points customer will earn on net cash/card/UPI payable
+    const earnPerUnit = Number(lRule.earnPointsPerUnit) || 0;
+    const spendUnit = Math.max(1, Number(lRule.spendAmountPerUnit) || 100);
+    const pointsToEarn =
+      lRule.isEnabled !== false &&
+      (customerPhone || "").replace(/\D/g, "").length >= 10 &&
+      earnPerUnit > 0 &&
+      finalTotal > 0 &&
+      (validLoyaltyPts === 0 || lRule.allowEarnOnRedeemedBill !== false)
+        ? Math.floor(finalTotal / spendUnit) * earnPerUnit
+        : 0;
 
     return {
       subTotal: subTotal.toFixed(2),
       discountAmount: discountAmount.toFixed(2),
+      voucherDiscountAmount: voucherDiscountAmount.toFixed(2),
+      loyaltyPointsRedeemed: validLoyaltyPts,
+      loyaltyDiscountAmount: loyaltyDiscountAmount.toFixed(2),
+      loyaltyPointsEarned: pointsToEarn,
+      giftCardRedeemedAmount: giftCardRedeemedAmount.toFixed(2),
       taxBreakdown,
       totalTax: totalTax,
       calculatedTotalTax: roundedCalculatedTotalTax,
@@ -1185,6 +1516,122 @@ const SalesInvoiceCreate = () => {
   const totals = calculateTotals();
 
   const API_URL = baseUrl?.baseUrl?.replace(/\/$/, "") || "http://localhost:7000";
+
+  // Load saved Loyalty Program rules once on mount
+  useEffect(() => {
+    fetch(`${API_URL}/api/offers/loyalty/rules`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((json) => {
+        if (json?.success && json?.data) {
+          setLoyaltyInfo((prev) => ({ ...prev, rule: json.data }));
+        }
+      })
+      .catch(() => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Lookup customer loyalty points whenever customer phone changes (10+ digits)
+  useEffect(() => {
+    const digits = (customerPhone || "").replace(/\D/g, "");
+    if (digits.length < 10) {
+      setLoyaltyInfo((prev) => ({ ...prev, availablePoints: 0, availableValue: 0 }));
+      setLoyaltyPointsInput("");
+      setLoyaltyError("");
+      return;
+    }
+    const timer = setTimeout(async () => {
+      try {
+        const res = await fetch(`${API_URL}/api/offers/loyalty/balance?phone=${encodeURIComponent(digits)}`);
+        if (!res.ok) return;
+        const json = await res.json();
+        if (json.success) {
+          setLoyaltyInfo({
+            availablePoints: json.data?.pointsBalance || 0,
+            availableValue: json.data?.pointsValue || 0,
+            rule: json.rule || loyaltyInfo.rule,
+          });
+        }
+      } catch (err) {
+        console.error("Loyalty lookup error:", err);
+      }
+    }, 350);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [customerPhone]);
+
+  const handleApplyVoucher = async () => {
+    const code = voucherCodeInput.trim().toUpperCase();
+    if (!code) {
+      setVoucherError("Enter a voucher code");
+      return;
+    }
+    setVoucherLoading(true);
+    setVoucherError("");
+    try {
+      const res = await fetch(`${API_URL}/api/offers/vouchers/validate`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          code,
+          subTotal: parseFloat(totals.subTotal) || 0,
+          locCode: getLocCodeForBranch(branch) || userLocCode || "",
+          branch,
+          lineItems,
+        }),
+      });
+      const json = await res.json();
+      if (json.valid && json.voucher) {
+        setAppliedVoucher({
+          ...json.voucher,
+          discountAmount: json.discountAmount,
+        });
+        setVoucherError("");
+      } else {
+        setAppliedVoucher(null);
+        setVoucherError(json.message || "Invalid voucher");
+      }
+    } catch (err) {
+      setVoucherError("Failed to validate voucher");
+    } finally {
+      setVoucherLoading(false);
+    }
+  };
+
+  const handleApplyGiftCard = async () => {
+    const code = giftCardCodeInput.trim().toUpperCase();
+    if (!code) {
+      setGiftCardError("Enter a gift card code");
+      return;
+    }
+    setGiftCardLoading(true);
+    setGiftCardError("");
+    try {
+      const res = await fetch(`${API_URL}/api/offers/gift-cards/lookup?code=${encodeURIComponent(code)}`);
+      const json = await res.json();
+      if (!res.ok || !json.success || !json.data) {
+        setAppliedGiftCard(null);
+        setGiftCardError(json.message || "Gift card not found");
+        return;
+      }
+      const card = json.data;
+      if (card.status === "inactive" || card.status === "expired" || card.status === "redeemed" || (Number(card.balance) || 0) <= 0) {
+        setAppliedGiftCard(null);
+        setGiftCardError(`Gift card is ${card.status.replace("_", " ")} (Balance: ₹${Number(card.balance || 0).toFixed(2)})`);
+        return;
+      }
+      setAppliedGiftCard({
+        _id: card._id,
+        code: card.code,
+        availableBalance: Number(card.balance) || 0,
+      });
+      setGiftCardAmountInput(String(Math.min(Number(card.balance) || 0, parseFloat(totals.finalTotal) || 0)));
+      setGiftCardError("");
+    } catch (err) {
+      setGiftCardError("Failed to verify gift card");
+    } finally {
+      setGiftCardLoading(false);
+    }
+  };
 
   // Get user info from localStorage
   const getUserInfo = () => {
@@ -1736,6 +2183,13 @@ const SalesInvoiceCreate = () => {
         adjustment,
         subTotal: parseFloat(totals.subTotal) || 0,
         discountAmount: parseFloat(totals.discountAmount) || 0,
+        voucherCode: appliedVoucher?.code || "",
+        voucherDiscountAmount: parseFloat(totals.voucherDiscountAmount) || 0,
+        giftCardCode: appliedGiftCard?.code || "",
+        giftCardRedeemedAmount: parseFloat(totals.giftCardRedeemedAmount) || 0,
+        loyaltyPointsRedeemed: totals.loyaltyPointsRedeemed || 0,
+        loyaltyDiscountAmount: parseFloat(totals.loyaltyDiscountAmount) || 0,
+        loyaltyPointsEarned: totals.loyaltyPointsEarned || 0,
         totalTax: parseFloat(totals.totalTax) || 0,
         tdsTcsAmount: parseFloat(totals.tdsTcsAmount) || 0,
         adjustmentAmount: parseFloat(totals.adjustmentAmount) || 0,
@@ -2562,9 +3016,35 @@ Customer Service Available`;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [discount.value, discount.type, applyDiscountAfterTax]);
 
-  const addLineItem = () => {
-    setLineItems((prev) => [...prev, blankLineItem()]);
+  const addLineItem = (autoFocusNewRow = false) => {
+    const nextRow = blankLineItem();
+    setLineItems((prev) => [...prev, nextRow]);
+    if (autoFocusNewRow) {
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          const nextInput = formContainerRef.current?.querySelector(`[data-invoice-row-first="${nextRow.id}"]`);
+          if (nextInput) focusAndSelectField(nextInput);
+        });
+      });
+    }
   };
+
+  // Rapid keyboard-first POS checkout flow:
+  // Enter -> Next field | Shift+Enter -> Previous | ↑↓ + Enter -> Dropdown select & next
+  // Ctrl+S / Alt+S / Esc→S -> Save Invoice | Alt+N -> Add Item Row
+  useKeyboardFormNav({
+    containerRef: formContainerRef,
+    onSave: () => handleSaveInvoice("sent"),
+    onAddRow: () => addLineItem(true),
+    enabled:
+      !isSaving &&
+      !showSalesPersonModal &&
+      !showInvoiceSettingsModal &&
+      !showBulkAddModal &&
+      !showBulkModal &&
+      !showNewTaxModal,
+    autoFocusFirst: !isEditMode,
+  });
   
   // Bulk Add Items functions
   const handleBulkAddOpen = () => {
@@ -3005,7 +3485,7 @@ Customer Service Available`;
   };
 
   return (
-    <div className="min-h-screen bg-[#F8F9FA]">
+    <div ref={formContainerRef} data-kb-form="true" className="min-h-screen bg-[#F8F9FA]">
       {/* Better Alert UI */}
       {alert && (
         <div className={`fixed top-4 right-4 z-[9999] max-w-md rounded-lg shadow-2xl border-l-4 p-4 animate-in fade-in slide-in-from-top-2 ${
@@ -3054,7 +3534,7 @@ Customer Service Available`;
               </p>
             </div>
 
-            <div className="flex items-center gap-2.5">
+            <div className="flex items-center gap-2.5 flex-wrap">
               <Link
                 to="/sales/invoices"
                 className="rf-btn-secondary h-[38px]"
@@ -3094,6 +3574,7 @@ Customer Service Available`;
                         </label>
                         <input
                           type="text"
+                          data-kb-autofocus={!isEditMode ? "true" : undefined}
                           value={customer}
                           onChange={(e) => setCustomer(e.target.value)}
                           placeholder="Search or add customer"
@@ -3833,6 +4314,172 @@ Customer Service Available`;
                 {parseFloat(totals.discountAmount) > 0 && (
                   <div className="flex justify-end mt-1.5">
                     <span className="text-xs font-semibold text-red-500">- ₹{totals.discountAmount}</span>
+                  </div>
+                )}
+              </div>
+
+              {/* OFFERS & REWARDS (Voucher, Gift Card, Loyalty Points) */}
+              <div className="rounded-xl bg-[#F3F4F6]/80 p-3.5 border border-[#E5E5E5] space-y-3">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-[#F2572B]">
+                  OFFERS &amp; REWARDS
+                </p>
+
+                {/* Voucher Code */}
+                <div>
+                  <label className="block text-[11px] font-medium text-[#525252] mb-1">Voucher Code</label>
+                  {appliedVoucher ? (
+                    <div className="flex items-center justify-between bg-[#DCFCE7] border border-[#BBF7D0] rounded-[10px] px-3 py-2 text-[12px]">
+                      <div>
+                        <span className="font-semibold text-[#15803D]">{appliedVoucher.code}</span>
+                        <span className="text-[#166534] ml-1.5">(-₹{totals.voucherDiscountAmount})</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAppliedVoucher(null);
+                          setVoucherCodeInput("");
+                          setVoucherError("");
+                        }}
+                        className="text-[11px] font-semibold text-[#DC2626] hover:underline cursor-pointer"
+                      >
+                        Remove
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={voucherCodeInput}
+                        onChange={(e) => setVoucherCodeInput(e.target.value.toUpperCase())}
+                        placeholder="Enter voucher code"
+                        className="rf-input !h-[36px] flex-1 min-w-0 uppercase text-[12px]"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleApplyVoucher}
+                        disabled={voucherLoading}
+                        className="h-[36px] px-3 rounded-[10px] bg-[#1B1B1B] text-white text-[12px] font-medium hover:bg-[#333] cursor-pointer disabled:opacity-50 shrink-0"
+                      >
+                        {voucherLoading ? "..." : "Apply"}
+                      </button>
+                    </div>
+                  )}
+                  {voucherError && <p className="text-[11px] text-[#DC2626] mt-1">{voucherError}</p>}
+                </div>
+
+                {/* Gift Card */}
+                <div>
+                  <label className="block text-[11px] font-medium text-[#525252] mb-1">Gift Card</label>
+                  {appliedGiftCard ? (
+                    <div className="space-y-1.5 bg-[#FEF3EE] border border-[#F2572B]/30 rounded-[10px] px-3 py-2 text-[12px]">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-[#212121]">
+                          {appliedGiftCard.code}{" "}
+                          <span className="text-[11px] font-normal text-[#6A6A6A]">
+                            (Bal: ₹{appliedGiftCard.availableBalance.toFixed(2)})
+                          </span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAppliedGiftCard(null);
+                            setGiftCardCodeInput("");
+                            setGiftCardAmountInput("");
+                            setGiftCardError("");
+                          }}
+                          className="text-[11px] font-semibold text-[#DC2626] hover:underline cursor-pointer"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-[11px] text-[#525252] shrink-0">Redeem ₹</span>
+                        <input
+                          type="number"
+                          min="0"
+                          max={appliedGiftCard.availableBalance}
+                          value={giftCardAmountInput}
+                          onChange={(e) => setGiftCardAmountInput(e.target.value)}
+                          className="rf-input !h-[32px] text-[12px] flex-1 bg-white"
+                        />
+                        <span className="text-[11px] font-semibold text-[#15803D] shrink-0">
+                          -₹{totals.giftCardRedeemedAmount}
+                        </span>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        value={giftCardCodeInput}
+                        onChange={(e) => setGiftCardCodeInput(e.target.value.toUpperCase())}
+                        placeholder="Enter gift card code"
+                        className="rf-input !h-[36px] flex-1 min-w-0 uppercase text-[12px]"
+                      />
+                      <button
+                        type="button"
+                        onClick={handleApplyGiftCard}
+                        disabled={giftCardLoading}
+                        className="h-[36px] px-3 rounded-[10px] bg-[#1B1B1B] text-white text-[12px] font-medium hover:bg-[#333] cursor-pointer disabled:opacity-50 shrink-0"
+                      >
+                        {giftCardLoading ? "..." : "Check"}
+                      </button>
+                    </div>
+                  )}
+                  {giftCardError && <p className="text-[11px] text-[#DC2626] mt-1">{giftCardError}</p>}
+                </div>
+
+                {/* Loyalty Points */}
+                {loyaltyInfo?.rule?.isEnabled !== false && (
+                  <div className="pt-1 border-t border-[#E5E5E5]">
+                    <div className="flex items-center justify-between text-[11px] mb-1">
+                      <span className="font-medium text-[#525252]">Loyalty Points</span>
+                      <span className="font-semibold text-[#F2572B]">
+                        {loyaltyInfo.availablePoints} pts (₹{(loyaltyInfo.availableValue || 0).toFixed(0)})
+                      </span>
+                    </div>
+                    {loyaltyInfo.availablePoints > 0 ? (
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="number"
+                          min="0"
+                          max={loyaltyInfo.availablePoints}
+                          value={loyaltyPointsInput}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setLoyaltyPointsInput(val);
+                            const n = Math.floor(Number(val) || 0);
+                            const minReq = Number(loyaltyInfo.rule?.minRedeemPoints) || 0;
+                            if (n > 0 && n < minReq) {
+                              setLoyaltyError(`Min ${minReq} pts required`);
+                            } else if (n > loyaltyInfo.availablePoints) {
+                              setLoyaltyError(`Max ${loyaltyInfo.availablePoints} pts available`);
+                            } else {
+                              setLoyaltyError("");
+                            }
+                          }}
+                          placeholder={`Redeem pts (min ${loyaltyInfo.rule?.minRedeemPoints || 0})`}
+                          className="rf-input !h-[36px] flex-1 min-w-0 text-[12px]"
+                        />
+                        {parseFloat(totals.loyaltyDiscountAmount) > 0 && (
+                          <span className="text-[11px] font-semibold text-[#15803D] shrink-0">
+                            -₹{totals.loyaltyDiscountAmount}
+                          </span>
+                        )}
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-[#8A8A8A]">
+                        {(customerPhone || "").replace(/\D/g, "").length >= 10
+                          ? "No redeemable points yet"
+                          : "Enter customer phone to check points"}
+                      </p>
+                    )}
+                    {loyaltyError && <p className="text-[11px] text-[#DC2626] mt-1">{loyaltyError}</p>}
+                    {totals.loyaltyPointsEarned > 0 && (
+                      <p className="text-[11px] text-[#15803D] font-medium mt-1">
+                        +{totals.loyaltyPointsEarned} pts will be earned on this bill
+                      </p>
+                    )}
                   </div>
                 )}
               </div>
@@ -4816,12 +5463,14 @@ Customer Service Available`;
 
 // SalesPersonSelect Component - Clean dropdown design like the item selector
 const SalesPersonSelect = ({ label, placeholder, value, onChange, options = [], onManageClick, onDeleteClick, disabled = false, required = false }) => {
-  console.log("🔄 NEW SalesPersonSelect rendered with options:", options);
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
   const [inputValue, setInputValue] = useState(value || "");
+  const [highlightedIndex, setHighlightedIndex] = useState(0);
   const containerRef = useRef(null);
   const inputRef = useRef(null);
+  const optionRefs = useRef([]);
+  const suppressFocusOpenRef = useRef(false);
 
   // Update input value when value prop changes
   useEffect(() => {
@@ -4868,12 +5517,80 @@ const SalesPersonSelect = ({ label, placeholder, value, onChange, options = [], 
     setSearch(e.target.value);
   };
 
-  const handleOptionSelect = (optionName) => {
+  const handleOptionSelect = (optionName, moveNext = false) => {
     setInputValue(optionName);
     onChange(optionName);
     setOpen(false);
     setSearch("");
-    inputRef.current?.focus();
+    if (moveNext && inputRef.current) {
+      suppressFocusOpenRef.current = true;
+      setTimeout(() => {
+        focusNextField(inputRef.current, null, 1);
+      }, 0);
+    } else {
+      inputRef.current?.focus();
+    }
+  };
+
+  useEffect(() => {
+    setHighlightedIndex(0);
+  }, [search, inputValue, open]);
+
+  useEffect(() => {
+    if (open && optionRefs.current[highlightedIndex]) {
+      optionRefs.current[highlightedIndex].scrollIntoView({ block: "nearest" });
+    }
+  }, [highlightedIndex, open]);
+
+  const handleSalesPersonKeyDown = (e) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (!open) {
+        setOpen(true);
+      } else if (filteredOptions.length > 0) {
+        setHighlightedIndex((prev) => (prev + 1) % filteredOptions.length);
+      }
+      return;
+    }
+    if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!open) {
+        setOpen(true);
+      } else if (filteredOptions.length > 0) {
+        setHighlightedIndex((prev) => (prev - 1 + filteredOptions.length) % filteredOptions.length);
+      }
+      return;
+    }
+    if (e.key === "Enter") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.shiftKey) {
+        setOpen(false);
+        suppressFocusOpenRef.current = true;
+        focusNextField(inputRef.current, null, -1);
+        return;
+      }
+      if (open && filteredOptions.length > 0) {
+        const chosen = filteredOptions[highlightedIndex] || filteredOptions[0];
+        const chosenName = typeof chosen === "string" ? chosen : chosen.name || chosen.fullName;
+        handleOptionSelect(chosenName, true);
+      } else if ((search || inputValue).trim()) {
+        handleOptionSelect((search || inputValue).trim(), true);
+      } else {
+        setOpen(false);
+        suppressFocusOpenRef.current = true;
+        focusNextField(inputRef.current, null, 1);
+      }
+      return;
+    }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      setOpen(false);
+      setSearch("");
+      suppressFocusOpenRef.current = true;
+      inputRef.current?.focus();
+    }
   };
 
   const handleDeleteClick = (optionId, optionName, e) => {
@@ -4894,9 +5611,17 @@ const SalesPersonSelect = ({ label, placeholder, value, onChange, options = [], 
         <input
           ref={inputRef}
           type="text"
+          data-kb-custom-enter="true"
           value={inputValue}
           onChange={handleInputChange}
-          onFocus={() => setOpen(true)}
+          onFocus={() => {
+            if (suppressFocusOpenRef.current) {
+              suppressFocusOpenRef.current = false;
+              return;
+            }
+            setOpen(true);
+          }}
+          onKeyDown={handleSalesPersonKeyDown}
           placeholder={placeholder}
           disabled={disabled}
           className={`w-full h-[42px] rounded-none border px-3.5 pr-10 text-sm transition ${
@@ -4922,7 +5647,10 @@ const SalesPersonSelect = ({ label, placeholder, value, onChange, options = [], 
       </div>
       
       {open && (
-        <div className="absolute z-50 top-full mt-1 w-full rounded-none border border-[#e5e7eb] bg-white shadow-lg">
+        <div
+          data-kb-dropdown-menu="true"
+          className="absolute z-50 top-full mt-1 w-full rounded-none border border-[#e5e7eb] bg-white shadow-lg"
+        >
           {/* Search Header */}
           <div className="flex items-center gap-2 px-3 py-2 border-b border-[#f3f4f6]">
             <Search size={16} className="text-[#9ca3af]" />
@@ -4930,6 +5658,7 @@ const SalesPersonSelect = ({ label, placeholder, value, onChange, options = [], 
               type="text"
               value={search}
               onChange={handleSearchChange}
+              onKeyDown={handleSalesPersonKeyDown}
               placeholder="Search sales persons..."
               className="flex-1 text-sm text-[#1f2937] placeholder:text-[#9ca3af] border-none outline-none bg-transparent"
               onClick={(e) => e.stopPropagation()}
@@ -4952,21 +5681,24 @@ const SalesPersonSelect = ({ label, placeholder, value, onChange, options = [], 
                 No sales persons found
               </div>
             ) : (
-              filteredOptions.map((option) => {
+              filteredOptions.map((option, idx) => {
                 const optionName = typeof option === 'string' ? option : option.name || option.fullName;
                 const optionId = typeof option === 'string' ? null : option.id;
-                
-                console.log("🎨 Rendering option:", optionName, "with ID:", optionId, "selected:", value === optionName);
+                const isHighlighted = idx === highlightedIndex;
                 
                 return (
                   <div
                     key={optionName}
+                    ref={(el) => { optionRefs.current[idx] = el; }}
+                    onMouseEnter={() => setHighlightedIndex(idx)}
                     className={`flex items-center justify-between px-4 py-2 text-sm border-b border-[#f8fafc] last:border-b-0 cursor-pointer transition-colors ${
-                      value === optionName
-                        ? "bg-[#f8fafc] text-[#1f2937]"
+                      isHighlighted
+                        ? "bg-[#F2572B] text-white font-medium"
+                        : value === optionName
+                        ? "bg-[#FDE3D9] text-[#1f2937]"
                         : "bg-white text-[#6b7280] hover:bg-[#f8fafc] hover:text-[#1f2937]"
                     }`}
-                    onClick={() => handleOptionSelect(optionName)}
+                    onClick={() => handleOptionSelect(optionName, true)}
                   >
                     <span className="flex-1 text-left">
                       {optionName}

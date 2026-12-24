@@ -5,7 +5,7 @@ import { nextCreditNote } from "../utils/nextCreditNote.js";
 import Counter from "../model/Counter.js";
 import ShoeItem from "../model/ShoeItem.js";
 import ItemGroup from "../model/ItemGroup.js";
-import { isWarehouseStore } from "../utils/storeResolver.js";
+import { isWarehouseStore, storeName as resolveStoreName } from "../utils/storeResolver.js";
 import { isAdminUserId } from "../utils/adminUsers.js";
 
 // Helper function to format vendor credit for frontend compatibility
@@ -485,15 +485,30 @@ export const getVendorCredits = async (req, res) => {
                     (locCode && isWarehouseStore(locCode));
     
     const isAdminViewingSpecificStore = isAdmin && warehouse && warehouse !== "All Stores";
-    
-    if ((!isAdmin || isAdminViewingSpecificStore) && warehouse) {
-      query.$or = [
-        { warehouse: warehouse },
-        { warehouse: null },
-        { warehouse: '' },
-      ];
-    } else if (!isAdmin && userId) {
-      query.userId = userId;
+    const effectiveStoreName = warehouse || (locCode ? resolveStoreName(locCode) : "");
+
+    if (!isAdmin || isAdminViewingSpecificStore) {
+      const storeOr = [];
+      if (effectiveStoreName && effectiveStoreName !== "All Stores") {
+        storeOr.push(
+          { warehouse: effectiveStoreName },
+          { branch: effectiveStoreName },
+          { locCode: effectiveStoreName }
+        );
+      }
+      if (!isAdmin && locCode) {
+        storeOr.push({ locCode: String(locCode) });
+      }
+      if (storeOr.length > 0) {
+        query.$or = storeOr;
+      } else if (!isAdmin && userId) {
+        const userIdStr = String(userId);
+        if (userIdStr.includes("@")) {
+          query.userId = { $regex: `^${userIdStr.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, $options: "i" };
+        } else {
+          query.userId = userIdStr;
+        }
+      }
     }
     
     if (status) query.status = status;

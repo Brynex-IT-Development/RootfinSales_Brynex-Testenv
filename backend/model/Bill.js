@@ -4,7 +4,13 @@ const billSchema = new mongoose.Schema(
   {
     // Vendor Information
     vendorId: { type: String, default: null }, // UUID string from PostgreSQL Vendor
-    vendorName: { type: String, required: true },
+    vendorName: {
+      type: String,
+      default: "",
+      required: function () {
+        return (this.status || "draft").toString().toLowerCase() !== "draft";
+      },
+    },
     branch: { type: String, default: "" },
     
     // Bill Details
@@ -45,7 +51,11 @@ const billSchema = new mongoose.Schema(
       sku: { type: String, default: "" },
       itemCode: { type: String, default: "" },
       itemGroupId: { type: mongoose.Schema.Types.ObjectId, ref: "ItemGroup", default: null },
+      groupName: { type: String, default: "" },
+      pendingGroup: { type: mongoose.Schema.Types.Mixed, default: null },
+      category: { type: String, default: "BR code" },
       quantity: { type: Number, default: 0 },
+      stickerQuantity: { type: Number, default: 1 },
       rate: { type: Number, default: 0 },
       sellingPrice: { type: Number, default: 0 },
       mrp: { type: Number, default: 0 },

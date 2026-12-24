@@ -521,11 +521,22 @@ const SalesInvoiceDetail = () => {
         });
       }
 
+      const rev = result.offerReversalSummary;
+      const offerMsg = rev
+        ? [
+            rev.loyaltyPointsReversed > 0 ? `• Reversed ${rev.loyaltyPointsReversed} earned loyalty points` : "",
+            rev.loyaltyPointsRestored > 0 ? `• Restored ${rev.loyaltyPointsRestored} redeemed loyalty points` : "",
+            rev.giftCardRestoredAmount > 0 ? `• Restored ₹${Number(rev.giftCardRestoredAmount).toFixed(2)} to Gift Card` : "",
+            rev.voucherRestored ? `• Restored voucher usage` : "",
+          ].filter(Boolean).join("\n")
+        : "";
+
       alert(
         `Return invoice created: ${result.invoiceNumber}\n\n` +
         (updatedLineItems.length > 0 
           ? `Original invoice ${invoice.invoiceNumber} has been updated with remaining quantities.\n`
           : `All items have been returned.\n`) +
+        (offerMsg ? `\nOffers Reversed:\n${offerMsg}\n\n` : "") +
         `View return invoices at: Sales > Invoice Returns`
       );
       
@@ -1185,6 +1196,34 @@ const SalesInvoiceDetail = () => {
                       <div className="flex justify-between text-xs py-1 text-red-600">
                         <span className="font-medium">Discount ({invoice.discount?.value || '0'}{invoice.discount?.type || '%'})</span>
                         <span className="font-bold">(-) {formatCurrency(invoice.discountAmount)}</span>
+                      </div>
+                    )}
+
+                    {parseFloat(invoice.voucherDiscountAmount || 0) > 0 && (
+                      <div className="flex justify-between text-xs py-1 text-emerald-700">
+                        <span className="font-medium">Voucher ({invoice.voucherCode || "Applied"})</span>
+                        <span className="font-bold">(-) {formatCurrency(invoice.voucherDiscountAmount)}</span>
+                      </div>
+                    )}
+
+                    {parseFloat(invoice.loyaltyDiscountAmount || 0) > 0 && (
+                      <div className="flex justify-between text-xs py-1 text-emerald-700">
+                        <span className="font-medium">Loyalty Redeemed ({invoice.loyaltyPointsRedeemed || 0} pts)</span>
+                        <span className="font-bold">(-) {formatCurrency(invoice.loyaltyDiscountAmount)}</span>
+                      </div>
+                    )}
+
+                    {parseFloat(invoice.giftCardRedeemedAmount || 0) > 0 && (
+                      <div className="flex justify-between text-xs py-1 text-[#F2572B]">
+                        <span className="font-medium">Gift Card ({invoice.giftCardCode || "Applied"})</span>
+                        <span className="font-bold">(-) {formatCurrency(invoice.giftCardRedeemedAmount)}</span>
+                      </div>
+                    )}
+
+                    {Number(invoice.loyaltyPointsEarned || 0) > 0 && (
+                      <div className="flex justify-between text-xs py-1 text-emerald-700">
+                        <span className="font-medium">Loyalty Points Earned</span>
+                        <span className="font-bold">+{invoice.loyaltyPointsEarned} pts</span>
                       </div>
                     )}
 

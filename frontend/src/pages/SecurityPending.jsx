@@ -2,11 +2,12 @@ import { useState, useRef } from "react";
 import Header from "../components/Header";
 import SingleImageUpload from "../components/SingleImageUpload";
 import baseUrl from "../api/api";
-import { useEnterToSave } from "../hooks/useEnterToSave";
+import { useKeyboardFormNav } from "../hooks/useKeyboardFormNav";
 import useSidebar from "../hooks/useSidebar";
 
 const SecurityPending = () => {
   const isSidebarOpen = useSidebar();
+  const formContainerRef = useRef(null);
     const currentusers = JSON.parse(localStorage.getItem("rootfinuser"));
 
     const [selectedOption, setSelectedOption] = useState("radioDefault01");
@@ -80,18 +81,21 @@ const SecurityPending = () => {
         }
     };
 
-    // Enter key to submit form (works alongside form onSubmit)
-    useEnterToSave(() => {
-        if (!isSubmitting) {
-            const syntheticEvent = { preventDefault: () => {} };
-            handleSubmit(syntheticEvent);
-        }
-    }, isSubmitting);
+    useKeyboardFormNav({
+        containerRef: formContainerRef,
+        onSave: () => {
+            if (!isSubmitting) {
+                handleSubmit({ preventDefault: () => {} });
+            }
+        },
+        enabled: !isSubmitting,
+        autoFocusFirst: false,
+    });
 
     return (
         <>
             <Header title="Cash Bank Ledger" />
-            <div>
+            <div ref={formContainerRef} data-kb-form="true">
                 <div className="ml-[290px] mt-[80px]">
                     <form onSubmit={handleSubmit}>
                         {/* Radio Buttons */}

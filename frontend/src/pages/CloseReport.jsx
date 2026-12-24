@@ -147,16 +147,23 @@ const CloseReport = () => {
 
     const notClosed = allLocations.filter(loc => 
       !combined.some(txn => txn.storeName === loc.locName)
-    ).map(loc => ({
-      storeName: loc.locName,
-      locCode: loc.locCode,
-      bankPlusUpi: '',
-      cash: '',
-      Closecash: '',
-      difference: '',
-      isLateClosed: false,
-      displayStatus: 'Not Closed'
-    }));
+    ).map(loc => {
+      const locOffers = data?.offersByLoc?.[String(loc.locCode)] || {};
+      return {
+        storeName: loc.locName,
+        locCode: loc.locCode,
+        bankPlusUpi: '',
+        cash: '',
+        Closecash: '',
+        difference: '',
+        giftCardRedemptions: locOffers.giftCardRedemptions || 0,
+        voucherDiscounts: locOffers.voucherDiscounts || 0,
+        loyaltyRedemptions: locOffers.loyaltyRedemptions || 0,
+        giftCardSales: locOffers.giftCardSales || 0,
+        isLateClosed: false,
+        displayStatus: 'Not Closed'
+      };
+    });
 
     combined = [...combined, ...notClosed];
 
@@ -171,7 +178,7 @@ const CloseReport = () => {
 
   const handleExportCSV = () => {
     if (!combinedData || combinedData.length === 0) return;
-    const headers = ['NO.', 'NO.OF BILLS', 'LOC CODE', 'BANK', 'CASH', 'CLOSE CASH', 'DIFFERENCE', 'STATUS'];
+    const headers = ['NO.', 'STORE', 'LOC CODE', 'BANK', 'CASH', 'CLOSE CASH', 'DIFFERENCE', 'GIFT CARD RED.', 'VOUCHER DISC.', 'STATUS'];
     const csvRows = [headers.join(',')];
     combinedData.forEach((row, i) => {
       csvRows.push([
@@ -182,6 +189,8 @@ const CloseReport = () => {
         row.cash || 0,
         row.Closecash || 0,
         row.difference || 0,
+        row.giftCardRedemptions || 0,
+        row.voucherDiscounts || 0,
         row.isLateClosed ? `${row.displayStatus} (Late Closed)` : row.displayStatus
       ].join(','));
     });
@@ -321,10 +330,40 @@ const CloseReport = () => {
             </div>
           </div>
 
+          {/* Day-End Offers & Gift Card Redemptions Summary */}
+          {data?.offersSummary && (
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-4">
+              <div className="bg-white border border-[#E5E5E5] rounded-[12px] p-3.5">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-[#8A8A8A]">Gift Card Sales</p>
+                <p className="text-[18px] font-bold text-[#1B1B1B] tabular-nums mt-1">
+                  ₹{formatNumber(data.offersSummary.giftCardSales || 0)}
+                </p>
+              </div>
+              <div className="bg-white border border-[#E5E5E5] rounded-[12px] p-3.5">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-[#8A8A8A]">Gift Card Redemptions</p>
+                <p className="text-[18px] font-bold text-[#F2572B] tabular-nums mt-1">
+                  ₹{formatNumber(data.offersSummary.giftCardRedemptions || 0)}
+                </p>
+              </div>
+              <div className="bg-white border border-[#E5E5E5] rounded-[12px] p-3.5">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-[#8A8A8A]">Voucher Discounts</p>
+                <p className="text-[18px] font-bold text-[#1B1B1B] tabular-nums mt-1">
+                  ₹{formatNumber(data.offersSummary.voucherDiscounts || 0)}
+                </p>
+              </div>
+              <div className="bg-white border border-[#E5E5E5] rounded-[12px] p-3.5">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-[#8A8A8A]">Loyalty Redemptions</p>
+                <p className="text-[18px] font-bold text-[#15803D] tabular-nums mt-1">
+                  ₹{formatNumber(data.offersSummary.loyaltyRedemptions || 0)}
+                </p>
+              </div>
+            </div>
+          )}
+
           {/* Table Area */}
           <div className="bg-white border border-[#E5E5E5] rounded-lg overflow-hidden">
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[900px] text-left border-collapse">
+              <table className="w-full min-w-[1060px] text-left border-collapse">
                 <thead>
                   <tr className="bg-[#1B1B1B] text-white text-[11px] font-semibold uppercase tracking-wider">
                     <th className="px-4 py-3 w-16">NO.</th>
@@ -334,13 +373,15 @@ const CloseReport = () => {
                     <th className="px-4 py-3 text-center">CASH</th>
                     <th className="px-4 py-3 text-center">CLOSE CASH</th>
                     <th className="px-4 py-3 text-center">DIFFERENCE</th>
+                    <th className="px-4 py-3 text-center">GIFT CARD RED.</th>
+                    <th className="px-4 py-3 text-center">VOUCHER DISC.</th>
                     <th className="px-4 py-3 text-center w-36">STATUS</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EFEFEF] text-[13px]">
                   {isLoading ? (
                     <tr>
-                      <td colSpan="8" className="text-center py-16">
+                      <td colSpan="10" className="text-center py-16">
                         <div className="flex items-center justify-center gap-3">
                           <div className="animate-spin rounded-full h-6 w-6 border-2 border-[#F2572B] border-t-transparent"></div>
                           <span className="text-[#6A6A6A] text-[13px]">Loading data...</span>
@@ -380,6 +421,12 @@ const CloseReport = () => {
                         <td className="px-4 py-3.5 border-r border-[#F3F3F3] text-center text-[#4A4A4A] tabular-nums">
                           {formatNumber(row.difference)}
                         </td>
+                        <td className="px-4 py-3.5 border-r border-[#F3F3F3] text-center text-[#F2572B] font-medium tabular-nums">
+                          {Number(row.giftCardRedemptions) > 0 ? `₹${formatNumber(row.giftCardRedemptions)}` : "—"}
+                        </td>
+                        <td className="px-4 py-3.5 border-r border-[#F3F3F3] text-center text-[#4A4A4A] tabular-nums">
+                          {Number(row.voucherDiscounts) > 0 ? `₹${formatNumber(row.voucherDiscounts)}` : "—"}
+                        </td>
                         <td className="px-4 py-3.5 text-center">
                           <div className="inline-flex flex-col items-center gap-1">
                             {row.displayStatus === 'Match' && (
@@ -408,7 +455,7 @@ const CloseReport = () => {
                     ))
                   ) : (
                     <tr>
-                      <td colSpan="8" className="text-center py-16 text-[#6A6A6A] text-[13px]">
+                      <td colSpan="10" className="text-center py-16 text-[#6A6A6A] text-[13px]">
                         {!fromDate ? "Please select a date to view reports" : "No reports found for selected filter"}
                       </td>
                     </tr>

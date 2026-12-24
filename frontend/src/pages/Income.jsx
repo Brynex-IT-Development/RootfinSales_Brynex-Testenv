@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useKeyboardFormNav } from "../hooks/useKeyboardFormNav";
 import AttachmentUploader from "../components/AttachmentUploader";
 import baseUrl from "../api/api";
 import { BsBank2 } from "react-icons/bs";
@@ -34,6 +35,7 @@ const getCurrentStoreName = (user) =>
 
 const Income = () => {
   const isSidebarOpen = useSidebar();
+  const formContainerRef = useRef(null);
   const currentusers = useMemo(
     () => JSON.parse(localStorage.getItem("rootfinuser")) || {},
     []
@@ -245,8 +247,15 @@ const Income = () => {
       (Number(upiAmount) || 0)
   );
 
+  useKeyboardFormNav({
+    containerRef: formContainerRef,
+    onSave: () => handleSubmit({ preventDefault: () => {} }),
+    enabled: !isSubmitting,
+    autoFocusFirst: true,
+  });
+
   return (
-    <div className="invoice-page-wrapper min-h-screen bg-[#FAFAFA] text-[#212121]">
+    <div ref={formContainerRef} data-kb-form="true" className="invoice-page-wrapper min-h-screen bg-[#FAFAFA] text-[#212121]">
       <Helmet>
         <title>Income | RootFin</title>
       </Helmet>

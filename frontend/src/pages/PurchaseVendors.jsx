@@ -24,16 +24,26 @@ const PurchaseVendors = () => {
 
         // Get user info - use email as primary identifier
         const userStr = localStorage.getItem("rootfinuser");
-        const user = userStr ? JSON.parse(userStr) : null;
-        const userId = user?.email || null;
+        let user = null;
+        try {
+          user = userStr ? JSON.parse(userStr) : null;
+        } catch {
+          user = null;
+        }
+        const userId = user?.email || user?._id || user?.id || user?.locCode || null;
         const userPower = user?.power || "";
+        const locCode = user?.locCode || "";
 
         let vendorsFromAPI = [];
 
-        // Try to fetch from PostgreSQL API first
-        if (userId) {
+        // Fetch from API scoped by store (for store users) or all (for admins)
+        if (userId || locCode) {
           try {
-            const response = await fetch(`${API_URL}/api/purchase/vendors?userId=${encodeURIComponent(userId)}${userPower ? `&userPower=${encodeURIComponent(userPower)}` : ""}`);
+            const params = new URLSearchParams();
+            if (userId) params.append("userId", String(userId));
+            if (userPower) params.append("userPower", userPower);
+            if (locCode) params.append("locCode", locCode);
+            const response = await fetch(`${API_URL}/api/purchase/vendors?${params.toString()}`);
             if (response.ok) {
               const data = await response.json();
               vendorsFromAPI = Array.isArray(data) ? data : [];

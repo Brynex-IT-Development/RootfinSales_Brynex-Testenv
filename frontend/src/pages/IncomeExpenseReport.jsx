@@ -273,6 +273,7 @@ export default function IncomeExpenseReport() {
   const [cashToBankRows, setCashToBankRows] = useState([]);
   const [bankToCashRows, setBankToCashRows] = useState([]);
   const [expenseTargets, setExpenseTargets] = useState([]);
+  const [offersSummary, setOffersSummary] = useState(null);
 
   const [loading, setLoading] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
@@ -320,9 +321,19 @@ export default function IncomeExpenseReport() {
     setCashToBankRows([]);
     setBankToCashRows([]);
     setExpenseTargets([]);
+    setOffersSummary(null);
     setExpanded({});
     try {
       const API = baseUrl?.baseUrl?.replace(/\/$/, "") || "http://localhost:7000";
+
+      // Fetch Offers Usage & Points Liability summary in parallel (non-blocking)
+      const offerLocParam = locCode && !["all", "all_stores", "all_depts"].includes(locCode) ? locCode : "all";
+      fetch(`${API}/api/offers/summary?dateFrom=${fromDate}&dateTo=${toDate}&locCode=${encodeURIComponent(offerLocParam)}`)
+        .then((r) => (r.ok ? r.json() : null))
+        .then((j) => {
+          if (j?.success && j?.data) setOffersSummary(j.data);
+        })
+        .catch(() => {});
 
       const safeFetch = async (url) => {
         try {
@@ -364,6 +375,7 @@ export default function IncomeExpenseReport() {
       // MongoDB income / expense / cash to bank / bank to cash
       const mongoTxns = Array.isArray(mongoJson) ? mongoJson : (mongoJson.data || []);
       const mongoIncome = [];
+      const mongoReturnableIncome = [];
       const mongoExpense = [];
       const mongoCashToBank = [];
       const mongoBankToCash = [];
@@ -464,6 +476,11 @@ export default function IncomeExpenseReport() {
           mongoHoldedSecurity.push(row);
         } else if (isReturnInvoice || tp === "return" || isSalesReturn) {
           mongoExpense.push(row);
+        } else if (tp === "liability" || cat === "gift card sale") {
+          row.category = "Gift Card Sale (Liability)";
+          row.subCategory = t.subCategory || "Gift Card Liability";
+          row.amount = row.cash + row.rbl + row.bank + row.upi;
+          mongoReturnableIncome.push(row);
         } else if (tp === "income") {
           mongoIncome.push(row);
         } else if (isExpenseCategory) {
@@ -472,7 +489,7 @@ export default function IncomeExpenseReport() {
       });
 
       setIncomeRows(mongoIncome);
-      setReturnableIncomeRows([]);
+      setReturnableIncomeRows(mongoReturnableIncome);
       setExpenseRows(mongoExpense);
       setHoldedSecurityRefundRows(mongoHoldedSecurity);
       setCashToBankRows(mongoCashToBank);
@@ -1340,6 +1357,62 @@ export default function IncomeExpenseReport() {
                     <strong className="text-gray-800">{fmt(topNetUpi)}</strong>
                   </div>
                 </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {hasSearched && offersSummary && (
+          <div className="bg-white rounded-2xl border border-[#EAEAEA] p-5 shadow-sm mb-6">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="text-[12px] font-bold uppercase tracking-wider text-[#F2572B]">
+                Offers Usage &amp; Points Liability
+              </h2>
+              <span className="text-[11px] text-[#8A8A8A]">
+                1 pt = ₹{offersSummary.pointValue || 1}
+              </span>
+            </div>
+            <div className="grid grid-cols-2 md:grid-cols-5 gap-4 divide-y md:divide-y-0 md:divide-x divide-[#F0F0F0]">
+              <div className="pt-1 md:pt-0">
+                <p className="text-[11px] font-semibold uppercase text-[#7A7A7A]">Voucher Discounts</p>
+                <p className="text-[18px] font-bold text-[#1B1B1B] tabular-nums mt-0.5">
+                  {fmt(offersSummary.voucherDiscounts)}
+                </p>
+                <p className="text-[11px] text-[#8A8A8A]">{offersSummary.voucherRedemptionCount || 0} redeemed</p>
+              </div>
+              <div className="pt-2 md:pt-0 md:pl-4">
+                <p className="text-[11px] font-semibold uppercase text-[#7A7A7A]">Loyalty Redeemed</p>
+                <p className="text-[18px] font-bold text-[#1B1B1B] tabular-nums mt-0.5">
+                  {fmt(offersSummary.loyaltyRedemptions)}
+                </p>
+                <p className="text-[11px] text-[#8A8A8A]">
+                  {offersSummary.loyaltyPointsRedeemed || 0} pts used
+                </p>
+              </div>
+              <div className="pt-2 md:pt-0 md:pl-4">
+                <p className="text-[11px] font-semibold uppercase text-[#7A7A7A]">Gift Card Sales (Liability)</p>
+                <p className="text-[18px] font-bold text-[#1B1B1B] tabular-nums mt-0.5">
+                  {fmt(offersSummary.giftCardSales)}
+                </p>
+                <p className="text-[11px] text-[#8A8A8A]">
+                  Active Bal: {fmt(offersSummary.outstandingGiftCardLiability)}
+                </p>
+              </div>
+              <div className="pt-2 md:pt-0 md:pl-4">
+                <p className="text-[11px] font-semibold uppercase text-[#7A7A7A]">Gift Card Redemptions</p>
+                <p className="text-[18px] font-bold text-[#15803D] tabular-nums mt-0.5">
+                  {fmt(offersSummary.giftCardRedemptions)}
+                </p>
+                <p className="text-[11px] text-[#8A8A8A]">{offersSummary.giftCardRedemptionCount || 0} invoices</p>
+              </div>
+              <div className="pt-2 md:pt-0 md:pl-4">
+                <p className="text-[11px] font-semibold uppercase text-[#7A7A7A]">Points Liability</p>
+                <p className="text-[18px] font-bold text-[#F2572B] tabular-nums mt-0.5">
+                  {fmt(offersSummary.outstandingPointsLiability)}
+                </p>
+                <p className="text-[11px] text-[#8A8A8A]">
+                  {(offersSummary.outstandingLoyaltyPoints || 0).toLocaleString("en-IN")} active pts
+                </p>
               </div>
             </div>
           </div>

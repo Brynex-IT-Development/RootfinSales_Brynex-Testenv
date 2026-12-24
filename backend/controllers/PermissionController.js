@@ -38,6 +38,16 @@ export const ALL_MODULE_DEFINITIONS = [
         ]
     },
     {
+        key: "offers",
+        label: "Offers",
+        isStandalone: false,
+        subpages: [
+            { path: "/offers/loyalty-points", label: "Loyalty Points" },
+            { path: "/offers/gift-cards", label: "Gift Cards" },
+            { path: "/offers/vouchers", label: "Vouchers" }
+        ]
+    },
+    {
         key: "inventory",
         label: "Inventory",
         isStandalone: false,
@@ -167,6 +177,7 @@ export const getDefaultPermissionsForRole = (role) => {
                 daybook: standaloneEnabled("/daybook"),
                 financial_summary: standaloneEnabled("/datewisedaybook"),
                 sales: fullModule("sales"),
+                offers: fullModule("offers"),
                 inventory: fullModule("inventory"),
                 purchase: fullModule("purchase"),
                 reports: fullModule("reports"),
@@ -187,6 +198,7 @@ export const getDefaultPermissionsForRole = (role) => {
                 daybook: standaloneEnabled("/daybook"),
                 financial_summary: standaloneEnabled("/datewisedaybook"),
                 sales: fullModule("sales"),
+                offers: fullModule("offers"),
                 inventory: fullModule("inventory"),
                 purchase: fullModule("purchase"),
                 reports: fullModule("reports"),
@@ -207,6 +219,7 @@ export const getDefaultPermissionsForRole = (role) => {
                 daybook: standaloneEnabled("/daybook"),
                 financial_summary: standaloneEnabled("/datewisedaybook"),
                 sales: disabledModule(),
+                offers: disabledModule(),
                 inventory: disabledModule(),
                 purchase: disabledModule(),
                 reports: fullModule("reports"),
@@ -227,6 +240,7 @@ export const getDefaultPermissionsForRole = (role) => {
                 daybook: standaloneDisabled("/daybook"),
                 financial_summary: standaloneEnabled("/datewisedaybook"),
                 sales: disabledModule(),
+                offers: disabledModule(),
                 inventory: disabledModule(),
                 purchase: disabledModule(),
                 reports: fullModule("reports"),
@@ -247,6 +261,7 @@ export const getDefaultPermissionsForRole = (role) => {
                 daybook: standaloneEnabled("/daybook"),
                 financial_summary: standaloneDisabled("/datewisedaybook"),
                 sales: fullModule("sales"),
+                offers: fullModule("offers"),
                 inventory: {
                     enabled: true,
                     subpages: [
@@ -256,7 +271,7 @@ export const getDefaultPermissionsForRole = (role) => {
                         "/inventory/store-orders"
                     ]
                 },
-                purchase: disabledModule(),
+                purchase: fullModule("purchase"),
                 reports: {
                     enabled: true,
                     subpages: [
@@ -284,6 +299,7 @@ export const getDefaultPermissionsForRole = (role) => {
                     enabled: true,
                     subpages: ["/sales/invoices"]
                 },
+                offers: fullModule("offers"),
                 inventory: {
                     enabled: true,
                     subpages: [
@@ -291,7 +307,7 @@ export const getDefaultPermissionsForRole = (role) => {
                         "/shoe-sales/item-groups"
                     ]
                 },
-                purchase: disabledModule(),
+                purchase: fullModule("purchase"),
                 reports: disabledModule(),
                 income: standaloneEnabled("/income"),
                 record_expense: standaloneDisabled("/record-expense"),
@@ -349,7 +365,8 @@ export const GetRolePermissions = async (req, res) => {
         const normalized = (role || "").toLowerCase().trim().replace(/[\s-]+/g, "_");
 
         let doc = await RolePermission.findOne({ role: normalized });
-        let permissions = doc ? doc.permissions : getDefaultPermissionsForRole(normalized);
+        const defaults = getDefaultPermissionsForRole(normalized);
+        let permissions = doc ? { ...defaults, ...(doc.permissions || {}) } : defaults;
 
         res.status(200).json({
             success: true,

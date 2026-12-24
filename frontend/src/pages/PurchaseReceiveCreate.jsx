@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from "react";
-import { useEnterToSave } from "../hooks/useEnterToSave";
+import { useKeyboardFormNav } from "../hooks/useKeyboardFormNav";
 import { createPortal } from "react-dom";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { X, ChevronDown, ArrowUp, Calendar, Search, Check, Plus, Pencil } from "lucide-react";
@@ -341,6 +341,7 @@ const PurchaseReceiveCreate = () => {
   const { id } = useParams();
   const isEditMode = !!id;
   const isSidebarOpen = useSidebar();
+  const formContainerRef = useRef(null);
   const API_URL = baseUrl?.baseUrl?.replace(/\/$/, "") || "http://localhost:7000";
 
   // Initial form state - only show first 2 fields
@@ -1042,8 +1043,14 @@ const PurchaseReceiveCreate = () => {
     }
   };
 
-  // Enter key to save purchase receive
-  useEnterToSave(() => handleSavePurchaseReceive("received"), saving);
+  // Rapid keyboard-first flow: Enter -> next field | ↑↓+Enter -> dropdown | S -> Save
+  useKeyboardFormNav({
+    containerRef: formContainerRef,
+    onSave: () => handleSavePurchaseReceive("received"),
+    onSaveDraft: () => handleSavePurchaseReceive("draft"),
+    enabled: !saving && !(loading && isEditMode),
+    autoFocusFirst: !isEditMode,
+  });
 
   // Show loading state while fetching receive data in edit mode
   if (loading && isEditMode) {
@@ -1061,7 +1068,7 @@ const PurchaseReceiveCreate = () => {
   }
 
   return (
-    <div className="invoice-page-wrapper min-h-screen bg-[#FAFAFA] text-[#212121]">
+    <div ref={formContainerRef} data-kb-form="true" className="invoice-page-wrapper min-h-screen bg-[#FAFAFA] text-[#212121]">
       <Header title={isEditMode ? "Edit Purchase Receive" : "New Purchase Receive"} />
       <div className={`transition-all duration-300 flex flex-col ${isSidebarOpen ? 'ml-[240px]' : 'ml-0'}`}>
         {/* Clean Page Title Header */}
@@ -1069,13 +1076,15 @@ const PurchaseReceiveCreate = () => {
           <h1 className="text-[18px] font-semibold text-[#1B1B1B]">
             {isEditMode ? "Edit Purchase Receive" : "New Purchase Receive"}
           </h1>
-          <Link
-            to={isEditMode ? `/purchase/receives/${id}` : "/purchase/receives"}
-            className="inline-flex items-center gap-1.5 h-[38px] px-4 rounded-[10px] border border-[#E5E5E5] bg-white hover:bg-[#FAFAFA] text-[13px] font-medium text-[#F2572B] transition-colors"
-          >
-            <X size={14} className="text-[#F2572B]" />
-            <span>Close</span>
-          </Link>
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <Link
+              to={isEditMode ? `/purchase/receives/${id}` : "/purchase/receives"}
+              className="inline-flex items-center gap-1.5 h-[38px] px-4 rounded-[10px] border border-[#E5E5E5] bg-white hover:bg-[#FAFAFA] text-[13px] font-medium text-[#F2572B] transition-colors"
+            >
+              <X size={14} className="text-[#F2572B]" />
+              <span>Close</span>
+            </Link>
+          </div>
         </div>
 
         {/* Form Content */}

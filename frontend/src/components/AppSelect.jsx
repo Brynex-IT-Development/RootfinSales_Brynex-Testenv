@@ -1,5 +1,6 @@
-import React, { useMemo } from "react";
+import React, { useMemo, useRef, useState } from "react";
 import Select from "react-select";
+import { focusNextField } from "../hooks/useKeyboardFormNav";
 
 /**
  * Standardized RootFin Dropdown styles matching the Day Book Category dropdown UI:
@@ -180,8 +181,16 @@ const AppSelect = ({
     className = "",
     isSearchable,
     styles,
+    openMenuOnFocus,
+    onFocus,
+    onBlur,
+    onKeyDown,
     ...rest
 }) => {
+    const wrapperRef = useRef(null);
+    const menuOpenRef = useRef(false);
+    const [menuIsOpen, setMenuIsOpen] = useState(undefined);
+
     const parsedOptions = useMemo(() => {
         if (Array.isArray(directOptions)) {
             return directOptions.map((o) =>
@@ -203,6 +212,17 @@ const AppSelect = ({
         return flatOptions.find((o) => o.value === String(currentVal)) || null;
     }, [flatOptions, currentVal]);
 
+    const isInKbForm = () => Boolean(wrapperRef.current?.closest?.('[data-kb-form="true"]'));
+
+    const advanceToNext = (direction = 1) => {
+        const inputEl = wrapperRef.current?.querySelector?.('input[role="combobox"]') || wrapperRef.current;
+        if (inputEl) {
+            setTimeout(() => {
+                focusNextField(inputEl, null, direction);
+            }, 0);
+        }
+    };
+
     const handleChange = (opt) => {
         if (!onChange) return;
         const nextVal = opt ? opt.rawValue : "";
@@ -210,6 +230,65 @@ const AppSelect = ({
             target: { value: nextVal, name, id },
             currentTarget: { value: nextVal, name, id },
         });
+    };
+
+    const handleFocus = (e) => {
+        if (onFocus) onFocus(e);
+        // Inside rapid keyboard-entry forms, automatically open the dropdown when focused
+        // so the user can pick with Up/Down arrows and press Enter to confirm + move next.
+        if ((openMenuOnFocus ?? isInKbForm()) && !disabled) {
+            setMenuIsOpen(true);
+            menuOpenRef.current = true;
+        }
+    };
+
+    const handleBlur = (e) => {
+        if (onBlur) onBlur(e);
+        setMenuIsOpen(undefined);
+        menuOpenRef.current = false;
+    };
+
+    const handleKeyDown = (e) => {
+        if (onKeyDown) onKeyDown(e);
+        if (e.defaultPrevented) return;
+        if (!isInKbForm()) return;
+
+        if (e.key === "Escape") {
+            if (menuOpenRef.current) {
+                setMenuIsOpen(false);
+                menuOpenRef.current = false;
+            }
+            return;
+        }
+
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+            if (!menuOpenRef.current) {
+                setMenuIsOpen(true);
+                menuOpenRef.current = true;
+            }
+            return;
+        }
+
+        if (e.key === "Enter") {
+            if (e.shiftKey) {
+                e.preventDefault();
+                setMenuIsOpen(false);
+                menuOpenRef.current = false;
+                advanceToNext(-1);
+                return;
+            }
+            if (menuOpenRef.current) {
+                // Allow react-select to select the highlighted option, then move to the next field
+                setTimeout(() => {
+                    setMenuIsOpen(false);
+                    menuOpenRef.current = false;
+                    advanceToNext(1);
+                }, 0);
+            } else {
+                e.preventDefault();
+                advanceToNext(1);
+            }
+        }
     };
 
     const wrapperClass = useMemo(() => extractWrapperClasses(className), [className]);
@@ -221,13 +300,20 @@ const AppSelect = ({
     }, [styles]);
 
     return (
-        <div className={`relative ${wrapperClass}`}>
+        <div ref={wrapperRef} className={`relative ${wrapperClass}`}>
             <Select
+                {...rest}
                 inputId={id}
                 name={name}
                 options={parsedOptions}
                 value={selectedOption}
-                onChange={handleChange}
+                onChange={(opt) => {
+                    handleChange(opt);
+                    if (isInKbForm()) {
+                        setMenuIsOpen(false);
+                        menuOpenRef.current = false;
+                    }
+                }}
                 isDisabled={disabled}
                 isSearchable={searchable}
                 placeholder={placeholder || "Select..."}
@@ -235,7 +321,18 @@ const AppSelect = ({
                 menuPortalTarget={typeof document !== "undefined" ? document.body : null}
                 menuPosition="fixed"
                 classNamePrefix="rf-select"
-                {...rest}
+                menuIsOpen={menuIsOpen}
+                onMenuOpen={() => {
+                    menuOpenRef.current = true;
+                    setMenuIsOpen(true);
+                }}
+                onMenuClose={() => {
+                    menuOpenRef.current = false;
+                    setMenuIsOpen(undefined);
+                }}
+                onFocus={handleFocus}
+                onBlur={handleBlur}
+                onKeyDown={handleKeyDown}
             />
             {required && (
                 <input

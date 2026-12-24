@@ -1,6 +1,6 @@
 import Headers from '../components/Header.jsx';
 import React, { useEffect, useRef, useState } from "react";
-import { useEnterToSave } from "../hooks/useEnterToSave";
+import { useKeyboardFormNav } from "../hooks/useKeyboardFormNav";
 import Select, { components as selectComponents } from "react-select";
 import baseUrl from '../api/api.js';
 import { CSVLink } from 'react-csv';
@@ -545,6 +545,7 @@ const Datewisedaybook = () => {
   useEffect(() => {
   }, [])
   const printRef = useRef(null);
+  const formContainerRef = useRef(null);
 
   useEffect(() => {
     const skipBack = () => setTimeout(() => window.history.forward(), 0);
@@ -1038,12 +1039,17 @@ const Datewisedaybook = () => {
     }
   };
 
-  // Enter key to save transaction (only when editing)
-  useEnterToSave(() => {
-    if (editingIndex !== null) {
-      handleSave();
-    }
-  }, editingIndex === null);
+  // Enter moves across edit/filter bars; S saves active row edit
+  useKeyboardFormNav({
+    containerRef: formContainerRef,
+    onSave: () => {
+      if (editingIndex !== null) {
+        handleSave();
+      }
+    },
+    enabled: true,
+    autoFocusFirst: false,
+  });
 
   return (
     <>
@@ -1051,11 +1057,11 @@ const Datewisedaybook = () => {
         <title> Financial Summary | RootFin</title>
       </Helmet>
 
-      <div className="bg-[#FFFFFF] min-h-screen">
+      <div ref={formContainerRef} data-kb-form="true" className="bg-[#FFFFFF] min-h-screen">
         <Headers title={"Financial Summary Report"} />
         <div className={`transition-all duration-300 ${isSidebarOpen ? "ml-[240px]" : "ml-0"}`}>
           {/* Clean Page Title Header */}
-          <div className="bg-white px-8 py-4 border-b border-[#E5E5E5] flex items-center justify-between no-print">
+          <div className="bg-white px-8 py-4 border-b border-[#E5E5E5] flex items-center justify-between gap-4 no-print">
             <h1 className="text-[18px] font-semibold text-[#212121]">Financial Summary Report</h1>
           </div>
 

@@ -146,6 +146,49 @@ const salesInvoiceSchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    // Offers & Rewards (5.9 Offers Module)
+    voucherId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Voucher",
+      default: null,
+    },
+    voucherCode: {
+      type: String,
+      default: "",
+    },
+    voucherDiscountAmount: {
+      type: Number,
+      default: 0,
+    },
+    giftCardId: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "GiftCard",
+      default: null,
+    },
+    giftCardCode: {
+      type: String,
+      default: "",
+    },
+    giftCardRedeemedAmount: {
+      type: Number,
+      default: 0,
+    },
+    loyaltyPointsRedeemed: {
+      type: Number,
+      default: 0,
+    },
+    loyaltyDiscountAmount: {
+      type: Number,
+      default: 0,
+    },
+    loyaltyPointsEarned: {
+      type: Number,
+      default: 0,
+    },
+    offerReversalSummary: {
+      type: mongoose.Schema.Types.Mixed,
+      default: null,
+    },
     finalTotal: {
       type: Number,
       required: true,

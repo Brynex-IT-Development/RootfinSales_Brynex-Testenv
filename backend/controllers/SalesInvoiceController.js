@@ -6,6 +6,12 @@ import Transaction from "../model/Transaction.js";
 import User from "../model/UserModel.js";
 import mongoose from "mongoose";
 import { isAdminUserId } from "../utils/adminUsers.js";
+import {
+  applyOffersOnInvoiceCreate,
+  rollbackAppliedOffers,
+  reverseOffersOnInvoiceReturn,
+  postGiftCardRedemptionLedgerEntry,
+} from "../utils/offerService.js";
 
 // ✅ Helper function to allocate payment amounts based on payment method
 const allocatePaymentAmounts = (invoice) => {
@@ -142,7 +148,9 @@ export const createSalesInvoice = async (req, res) => {
         : Promise.resolve(null),
       originalInvoiceConditions.length > 0
         ? SalesInvoice.findOne({ $or: originalInvoiceConditions })
-            .select("locCode branch warehouse")
+            .select(
+              "locCode branch warehouse subTotal finalTotal customer customerPhone invoiceNumber loyaltyPointsEarned loyaltyPointsRedeemed giftCardId giftCardCode giftCardRedeemedAmount voucherId voucherCode voucherDiscountAmount"
+            )
             .lean()
         : Promise.resolve(null),
     ]);
@@ -216,11 +224,31 @@ export const createSalesInvoice = async (req, res) => {
       }
     }
 
-    // Save invoice to MongoDB (give the stock back if saving fails)
+    // ✅ Apply Offers (Voucher, Loyalty Points, Gift Card) BEFORE saving invoice
+    let appliedOffers = null;
+    if (!isStockReturn) {
+      const offerResult = await applyOffersOnInvoiceCreate(invoiceData, userId);
+      if (!offerResult.ok) {
+        if (hasLineItems) {
+          await reverseStockOnInvoiceDelete(invoiceData.lineItems, stockWarehouse).catch((e) =>
+            console.error("Stock rollback after failed offer validation:", e)
+          );
+        }
+        return res.status(400).json({ message: offerResult.error });
+      }
+      appliedOffers = offerResult.applied;
+    }
+
+    // Save invoice to MongoDB (give the stock & offers back if saving fails)
     let invoice;
     try {
       invoice = await SalesInvoice.create(invoiceData);
     } catch (createError) {
+      if (appliedOffers) {
+        await rollbackAppliedOffers(appliedOffers, invoiceData.invoiceNumber).catch((e) =>
+          console.error("Offer rollback after failed invoice save:", e)
+        );
+      }
       if (hasLineItems && !isStockReturn) {
         await reverseStockOnInvoiceDelete(invoiceData.lineItems, stockWarehouse).catch((e) =>
           console.error("Stock rollback after failed invoice save:", e)
@@ -229,14 +257,38 @@ export const createSalesInvoice = async (req, res) => {
       throw createError;
     }
 
+    // Reverse earned/redeemed loyalty points, gift card, and voucher on Return invoices
+    if (isStockReturn && originalInvoice) {
+      try {
+        const reversal = await reverseOffersOnInvoiceReturn(invoice, originalInvoice, userId);
+        if (reversal && reversal.reversed) {
+          invoice.offerReversalSummary = reversal;
+          await SalesInvoice.updateOne(
+            { _id: invoice._id },
+            { $set: { offerReversalSummary: reversal } }
+          );
+        }
+      } catch (revErr) {
+        console.error("Offer reversal error on return invoice:", revErr);
+      }
+    }
+
     res.status(201).json(invoice);
 
-    // Financial transaction + return restock in background (non-blocking)
+    // Financial transaction + gift card redemption ledger entry + return restock in background (non-blocking)
     setImmediate(async () => {
       try {
         await createFinancialTransaction(invoice);
       } catch (err) {
         console.error("Background financial transaction error:", err.message);
+      }
+
+      if (!isStockReturn && (Number(invoice.giftCardRedeemedAmount) || 0) > 0) {
+        try {
+          await postGiftCardRedemptionLedgerEntry(invoice);
+        } catch (err) {
+          console.error("Background gift card redemption ledger error:", err.message);
+        }
       }
 
       if (hasLineItems && isStockReturn) {
@@ -294,7 +346,10 @@ export const createFinancialTransaction = async (invoice) => {
       subCategory: invoice.subCategory || "General", // Use invoice subCategory for transaction subCategory
       remark: invoice.remark || invoice.customerNotes || invoice.subject || `Invoice for ${invoice.customer}`, // Use actual remarks from invoice
       billValue: parseFloat(invoice.subTotal || invoice.finalTotal || 0), // subTotal = before discount (bill value)
-      discountAmount: parseFloat(invoice.discountAmount || 0), // discount applied
+      discountAmount: parseFloat(invoice.discountAmount || 0) + parseFloat(invoice.voucherDiscountAmount || 0) + parseFloat(invoice.loyaltyDiscountAmount || 0),
+      voucherDiscountAmount: parseFloat(invoice.voucherDiscountAmount || 0),
+      loyaltyDiscountAmount: parseFloat(invoice.loyaltyDiscountAmount || 0),
+      giftCardRedeemedAmount: parseFloat(invoice.giftCardRedeemedAmount || 0),
       amount: invoice.finalTotal.toString(),
       cash: cash,
       rbl: rbl,

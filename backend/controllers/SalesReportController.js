@@ -2,6 +2,7 @@ import SalesInvoice from "../model/SalesInvoice.js";
 import User from "../model/UserModel.js";
 import { isWarehouseStore } from "../utils/storeResolver.js";
 import { isAdminUserId } from "../utils/adminUsers.js";
+import { getOffersAnalyticsSummary } from "../utils/offerService.js";
 
 // Get Sales by Invoice Report (NEW - with advanced filtering)
 export const getSalesByInvoice = async (req, res) => {
@@ -420,7 +421,7 @@ export const getSalesSummary = async (req, res) => {
       });
 
       totalSales += amount;
-      totalDiscount += discount;
+      totalDiscount += discount + (parseFloat(invoice.voucherDiscountAmount) || 0) + (parseFloat(invoice.loyaltyDiscountAmount) || 0);
       invoiceCount++;
 
       // Group by category
@@ -447,6 +448,13 @@ export const getSalesSummary = async (req, res) => {
       salesBySalesPerson[salesPersonKey].amount += amount;
     });
 
+    const offersSummary = await getOffersAnalyticsSummary({
+      dateFrom,
+      dateTo,
+      locCode: !isAdmin ? locCode : (locCode && locCode !== "all" && !isWarehouseStore(locCode) ? locCode : "all"),
+      branch: isAdmin && warehouse && warehouse !== "All Stores" ? warehouse : undefined,
+    });
+
     res.status(200).json({
       success: true,
       data: {
@@ -464,6 +472,7 @@ export const getSalesSummary = async (req, res) => {
             rbl: totalRBL
           }
         },
+        offersSummary,
         salesByCategory: Object.entries(salesByCategory).map(([category, data]) => ({
           category,
           ...data
@@ -483,7 +492,10 @@ export const getSalesSummary = async (req, res) => {
           customer: inv.customer,
           category: inv.category,
           amount: inv.finalTotal,
-          discount: inv.discountAmount,
+          discount: (Number(inv.discountAmount) || 0) + (Number(inv.voucherDiscountAmount) || 0) + (Number(inv.loyaltyDiscountAmount) || 0),
+          voucherDiscount: inv.voucherDiscountAmount || 0,
+          loyaltyDiscount: inv.loyaltyDiscountAmount || 0,
+          giftCardRedeemed: inv.giftCardRedeemedAmount || 0,
           paymentMethod: inv.paymentMethod,
           branch: inv.branch || inv.warehouse
         }))

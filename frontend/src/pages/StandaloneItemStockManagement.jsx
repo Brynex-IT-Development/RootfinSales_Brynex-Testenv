@@ -1,5 +1,4 @@
 import { useState, useEffect } from "react";
-import { useEnterToSave } from "../hooks/useEnterToSave";
 import usePreventNumberInputScroll from "../hooks/usePreventNumberInputScroll";
 import { useParams, useNavigate } from "react-router-dom";
 import { Package, ArrowLeft } from "lucide-react";
@@ -274,8 +273,6 @@ const StandaloneItemStockManagement = () => {
       setLoading(false);
     }
   };
-
-  useEnterToSave(() => handleSave(), loading);
 
   if (!item) {
     return (

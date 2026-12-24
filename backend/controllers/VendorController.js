@@ -1,6 +1,8 @@
 import Vendor from "../model/Vendor.js";
 import VendorHistory from "../model/VendorHistory.js";
 import { logVendorActivity, getOriginatorName } from "../utils/vendorHistoryLogger.js";
+import { isWarehouseStore } from "../utils/storeResolver.js";
+import { isAdminUserId } from "../utils/adminUsers.js";
 
 // Helper function to format vendor object for frontend compatibility
 const formatVendor = (vendorDoc) => {
@@ -102,15 +104,37 @@ export const createVendor = async (req, res) => {
 // Get all vendors for a user
 export const getVendors = async (req, res) => {
   try {
-    const { userId, userPower } = req.query;
+    const { userId, userPower, locCode } = req.query;
 
     const query = {};
 
-    // Filter by user email only - admin users see all data
-    const isAdmin = userPower && (userPower.toLowerCase() === 'admin' || userPower.toLowerCase() === 'super_admin');
+    // Admin / warehouse users see all vendors; store users see their own store's vendors
+    const isAdminEmail = await isAdminUserId(userId);
+    const isAdmin =
+      isAdminEmail ||
+      (userPower && (userPower.toLowerCase() === "admin" || userPower.toLowerCase() === "super_admin")) ||
+      (locCode && isWarehouseStore(locCode));
 
-    if (!isAdmin && userId) {
-      query.userId = userId;
+    if (!isAdmin) {
+      const scopeFilters = [];
+      if (locCode) {
+        scopeFilters.push({ locCode: String(locCode) });
+      }
+      if (userId) {
+        const userIdStr = String(userId);
+        if (userIdStr.includes("@")) {
+          scopeFilters.push({
+            userId: { $regex: `^${userIdStr.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, $options: "i" },
+          });
+        } else {
+          scopeFilters.push({ userId: userIdStr });
+        }
+      }
+      if (scopeFilters.length === 1) {
+        Object.assign(query, scopeFilters[0]);
+      } else if (scopeFilters.length > 1) {
+        query.$or = scopeFilters;
+      }
     }
 
     const vendors = await Vendor.find(query).sort({ createdAt: -1 });

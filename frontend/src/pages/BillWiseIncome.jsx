@@ -5,7 +5,7 @@ import Select from "react-select";
 import { appSelectStyles } from "../components/AppSelect.jsx";
 import baseUrl from '../api/api.js';
 import { Minus, Plus } from "lucide-react";
-import { useEnterToSave } from "../hooks/useEnterToSave";
+import { useKeyboardFormNav } from "../hooks/useKeyboardFormNav";
 import { daybookToday, previousDaybookDate } from "../utils/daybookDates.js";
 import { excludeAdminOnlyTransactions } from "../utils/adminTransactionVisibility.js";
 import { getTxTime } from "../utils/txTime.js";
@@ -289,6 +289,7 @@ const DayBookInc = ({ admin = false }) => {
     const email = currentusers?.email;
 
     const printRef = useRef(null);
+    const formContainerRef = useRef(null);
     const csvLinkRef = useRef(null);
 
     // Print Summary uses the generated report (see printDaybookReport)
@@ -1164,11 +1165,17 @@ const DayBookInc = ({ admin = false }) => {
         }
     };
 
-    useEnterToSave(() => {
-        if (editingIndex !== null) {
-            handleSave();
-        }
-    }, editingIndex === null);
+    // Enter steps smoothly across cash denomination & inline-edit bars; S saves active row edit
+    useKeyboardFormNav({
+        containerRef: formContainerRef,
+        onSave: () => {
+            if (editingIndex !== null) {
+                handleSave();
+            }
+        },
+        enabled: true,
+        autoFocusFirst: false,
+    });
 
     const csvData = filteredTransactions.map(transaction => ({
       ...transaction,
@@ -1257,7 +1264,7 @@ const DayBookInc = ({ admin = false }) => {
 
     return (
         <>
-            <div>
+            <div ref={formContainerRef} data-kb-form="true">
                 <style>{`
                     @media print {
                         @page {

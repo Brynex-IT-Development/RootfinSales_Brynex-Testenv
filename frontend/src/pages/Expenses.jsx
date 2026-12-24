@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useKeyboardFormNav } from "../hooks/useKeyboardFormNav";
 import AttachmentUploader from "../components/AttachmentUploader";
 import AssignTargetModal from "../components/AssignTargetModal.jsx";
 import baseUrl from "../api/api";
@@ -24,6 +25,7 @@ const getPreferredStoreCode = (user, stores = []) => {
 
 const Expenses = () => {
   const isSidebarOpen = useSidebar();
+  const formContainerRef = useRef(null);
   const currentusers = useMemo(
     () => JSON.parse(localStorage.getItem("rootfinuser")) || {},
     []
@@ -181,8 +183,15 @@ const Expenses = () => {
     setFeedback("");
   };
 
+  useKeyboardFormNav({
+    containerRef: formContainerRef,
+    onSave: () => handleSubmit({ preventDefault: () => {} }),
+    enabled: !isSubmitting && !showTargetModal,
+    autoFocusFirst: true,
+  });
+
   return (
-    <div className="invoice-page-wrapper min-h-screen bg-[#FAFAFA] text-[#212121]">
+    <div ref={formContainerRef} data-kb-form="true" className="invoice-page-wrapper min-h-screen bg-[#FAFAFA] text-[#212121]">
       <Helmet>
         <title>Expenses | RootFin</title>
       </Helmet>
@@ -205,15 +214,17 @@ const Expenses = () => {
             </p>
           </div>
 
-          {canSetLimits && (
-            <button
-              type="button"
-              onClick={() => setShowTargetModal(true)}
-              className="inline-flex h-[38px] items-center justify-center rounded-[10px] bg-[#1B1B1B] hover:bg-[#2E2E2E] px-4 text-[13px] font-medium text-white transition-colors cursor-pointer"
-            >
-              Set Expense Limit
-            </button>
-          )}
+          <div className="flex items-center gap-2.5 flex-wrap">
+            {canSetLimits && (
+              <button
+                type="button"
+                onClick={() => setShowTargetModal(true)}
+                className="inline-flex h-[38px] items-center justify-center rounded-[10px] bg-[#1B1B1B] hover:bg-[#2E2E2E] px-4 text-[13px] font-medium text-white transition-colors cursor-pointer"
+              >
+                Set Expense Limit
+              </button>
+            )}
+          </div>
         </div>
 
         <main className="p-5 md:p-6 max-w-[1200px] w-full">

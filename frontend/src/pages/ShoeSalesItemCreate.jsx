@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useEnterToSave } from "../hooks/useEnterToSave";
+import { useKeyboardFormNav } from "../hooks/useKeyboardFormNav";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ArrowLeft, ChevronDown, Search, Check, Settings, X, Plus, Package, DollarSign, ShoppingCart, Warehouse, Image, Info, AlertCircle } from "lucide-react";
 import Header from "../components/Header";
@@ -151,6 +151,7 @@ const initialFormData = {
 
 const ShoeSalesItemCreate = () => {
   const isSidebarOpen = useSidebar();
+  const formContainerRef = useRef(null);
   const navigate = useNavigate();
 
   const userStr = localStorage.getItem("rootfinuser");
@@ -1020,11 +1021,13 @@ const handleCheckboxChange = (field) => (event) => {
     setStatus({ loading: false, error: null });
   };
 
-  // Enter key to save item
-  useEnterToSave((e) => {
-    const syntheticEvent = e || { preventDefault: () => {} };
-    handleSubmit(syntheticEvent);
-  }, status.loading);
+  // Rapid keyboard-first flow: Enter -> next field | ↑↓+Enter -> dropdown | S -> Save
+  useKeyboardFormNav({
+    containerRef: formContainerRef,
+    onSave: () => handleSubmit({ preventDefault: () => {} }),
+    enabled: !status.loading && !loadingGroup,
+    autoFocusFirst: !isEditMode,
+  });
 
   // Calculate attribute summary BEFORE any early returns (hooks must be called unconditionally)
   // Filter out "size" since it has its own dedicated field
@@ -1078,12 +1081,12 @@ const handleCheckboxChange = (field) => (event) => {
     : null;
 
   return (
-    <div className="invoice-page-wrapper min-h-screen bg-[#FAFAFA] text-[#212121]">
+    <div ref={formContainerRef} data-kb-form="true" className="invoice-page-wrapper min-h-screen bg-[#FAFAFA] text-[#212121]">
       <Header title={isEditMode ? "Edit Item" : (groupId ? "Add Item to Group" : "Add New Item")} />
 
       <div className={`transition-all duration-300 ${isSidebarOpen ? 'ml-[240px]' : 'ml-0'}`}>
         {/* Clean Page Title Header */}
-        <div className="bg-white px-6 md:px-8 py-4 border-b border-[#E5E5E5] flex items-center justify-between">
+        <div className="bg-white px-6 md:px-8 py-4 border-b border-[#E5E5E5] flex items-center justify-between gap-4">
           <h1 className="text-[18px] font-semibold text-[#212121]">
             {isEditMode ? "Edit Item" : (groupId ? "Add Item to Group" : "Add New Item")}
           </h1>

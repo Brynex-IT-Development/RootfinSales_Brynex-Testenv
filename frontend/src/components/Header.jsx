@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from "react";
 import { useNavigate } from "react-router-dom";
 import { 
     Bell, MapPin, ChevronDown, Check, SlidersHorizontal, 
-    AlertTriangle, Clock, X, CheckCheck, RefreshCw, Inbox, ArrowRight 
+    AlertTriangle, Clock, X, CheckCheck, RefreshCw, Inbox, ArrowRight, Info, Keyboard 
 } from "lucide-react";
 import Rootments from '../assets/Rootments.jpg';
 import baseUrl from '../api/api';
@@ -28,6 +28,10 @@ const Header = (prop) => {
     const dropdownRef = useRef(null);
     const [selectedValue, setSelectedValue] = useState("");
 
+    // Keyboard Shortcuts Info popover state
+    const [isShortcutsOpen, setIsShortcutsOpen] = useState(false);
+    const shortcutsRef = useRef(null);
+
     // Notification states
     const [isNotificationOpen, setIsNotificationOpen] = useState(false);
     const notificationRef = useRef(null);
@@ -51,14 +55,26 @@ const Header = (prop) => {
             if (notificationRef.current && !notificationRef.current.contains(event.target)) {
                 setIsNotificationOpen(false);
             }
+            if (shortcutsRef.current && !shortcutsRef.current.contains(event.target)) {
+                setIsShortcutsOpen(false);
+            }
         };
-        if (isDropdownOpen || isNotificationOpen) {
+        const handleEsc = (event) => {
+            if (event.key === "Escape") {
+                setIsDropdownOpen(false);
+                setIsNotificationOpen(false);
+                setIsShortcutsOpen(false);
+            }
+        };
+        if (isDropdownOpen || isNotificationOpen || isShortcutsOpen) {
             document.addEventListener("mousedown", handleClickOutside);
+            document.addEventListener("keydown", handleEsc);
         }
         return () => {
             document.removeEventListener("mousedown", handleClickOutside);
+            document.removeEventListener("keydown", handleEsc);
         };
-    }, [isDropdownOpen, isNotificationOpen]);
+    }, [isDropdownOpen, isNotificationOpen, isShortcutsOpen]);
     
     // Initialize currentUser from localStorage immediately to prevent blank display
     const getInitialUser = () => {
@@ -343,8 +359,142 @@ const Header = (prop) => {
                     <Breadcrumbs currentTitle={prop.title} />
                 </div>
 
-                {/* Right corner: Notification Bell + Store Selection Dropdown Pill */}
-                <div className="flex items-center gap-3 relative">
+                {/* Right corner: Keyboard Shortcuts Info + Notification Bell + Store Selection Dropdown Pill */}
+                <div className="flex items-center gap-2 relative">
+                    {/* Keyboard Shortcuts Info Button */}
+                    <div className="relative" ref={shortcutsRef}>
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setIsShortcutsOpen((prev) => !prev);
+                                setIsNotificationOpen(false);
+                                setIsDropdownOpen(false);
+                            }}
+                            className={`p-2 rounded-[10px] transition-colors flex items-center justify-center cursor-pointer ${
+                                isShortcutsOpen
+                                    ? "bg-[#FDE3D9] text-[#F2572B]"
+                                    : "text-[#6A6A6A] hover:text-[#212121] hover:bg-[#F7F7F7]"
+                            }`}
+                            title="Keyboard Shortcuts"
+                            aria-label="Keyboard Shortcuts"
+                        >
+                            <Info size={18} />
+                        </button>
+
+                        {isShortcutsOpen && (
+                            <div
+                                data-kb-dropdown-menu="true"
+                                className="absolute right-0 top-full mt-2 w-[330px] sm:w-[370px] bg-white border border-[#E5E5E5] rounded-xl shadow-2xl z-50 overflow-hidden animate-in fade-in zoom-in-95 duration-150"
+                            >
+                                <div className="px-4 py-3 border-b border-[#F0F0F0] flex items-center justify-between bg-[#FAFAFA]">
+                                    <div className="flex items-center gap-2">
+                                        <Keyboard size={16} className="text-[#F2572B]" />
+                                        <h3 className="text-[13px] font-semibold text-[#1B1B1B]">
+                                            Keyboard Shortcuts
+                                        </h3>
+                                    </div>
+                                    <button
+                                        type="button"
+                                        onClick={() => setIsShortcutsOpen(false)}
+                                        className="p-1 text-[#6A6A6A] hover:text-[#212121] hover:bg-[#EEEEEE] rounded-md transition-colors cursor-pointer"
+                                        title="Close"
+                                    >
+                                        <X size={14} />
+                                    </button>
+                                </div>
+
+                                <div className="p-3.5 space-y-3.5 max-h-[70vh] overflow-y-auto text-[12px]">
+                                    {/* Navigation */}
+                                    <div>
+                                        <div className="text-[10px] font-bold uppercase tracking-wider text-[#F2572B] mb-1.5">
+                                            Form Navigation
+                                        </div>
+                                        <div className="space-y-1.5">
+                                            {[
+                                                { keys: ["Enter"], desc: "Move to next input field" },
+                                                { keys: ["Shift", "Enter"], desc: "Move to previous input field" },
+                                                { keys: ["↑", "↓", "Enter"], desc: "Select option in dropdown & move next" },
+                                                { keys: ["Esc"], desc: "Close dropdown / exit text box" },
+                                            ].map((row, idx) => (
+                                                <div key={idx} className="flex items-center justify-between gap-2 py-0.5">
+                                                    <span className="text-[#525252]">{row.desc}</span>
+                                                    <span className="flex items-center gap-1 shrink-0">
+                                                        {row.keys.map((k, ki) => (
+                                                            <kbd
+                                                                key={ki}
+                                                                className="px-1.5 py-0.5 rounded bg-[#FAFAFA] border border-[#D4D4D8] font-mono text-[10px] font-semibold text-[#1B1B1B]"
+                                                            >
+                                                                {k}
+                                                            </kbd>
+                                                        ))}
+                                                    </span>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    </div>
+
+                                    {/* Saving & Rows */}
+                                    <div className="pt-2.5 border-t border-[#F0F0F0]">
+                                        <div className="text-[10px] font-bold uppercase tracking-wider text-[#F2572B] mb-1.5">
+                                            Saving &amp; Rows
+                                        </div>
+                                        <div className="space-y-1.5">
+                                            {[
+                                                { keys: ["S"], desc: "Save current form (outside text box / after Esc)" },
+                                                { keys: ["Ctrl", "S"], desc: "Save anytime (even while typing)" },
+                                                { keys: ["Alt", "S"], desc: "Save anytime (alternate shortcut)" },
+                                                { keys: ["Alt", "D"], desc: "Save as Draft (Bills, POs, Returns, Orders)" },
+                                                { keys: ["Alt", "N"], desc: "Add a new line item row" },
+                                                { keys: ["Enter"], desc: "On MRP (Bills): auto-save, print stickers & next row" },
+                                            ].map((row, idx) => (
+                                                <div key={idx} className="flex items-center justify-between gap-2 py-0.5">
+                                                    <span className="text-[#525252]">{row.desc}</span>
+                                                    <span className="flex items-center gap-1 shrink-0">
+                                                        {row.keys.map((k, ki) => (
+                                                            <kbd
+                                                                key={ki}
+                                                                className="px-1.5 py-0.5 rounded bg-[#FAFAFA] border border-[#D4D4D8] font-mono text-[10px] font-semibold text-[#1B1B1B]"
+                                                            >
+                                                                {k}
+                                                            </kbd>
+                                                        ))}
+                                                    </span>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    </div>
+
+                                    {/* Quick Create */}
+                                    <div className="pt-2.5 border-t border-[#F0F0F0]">
+                                        <div className="text-[10px] font-bold uppercase tracking-wider text-[#F2572B] mb-1.5">
+                                            Create New (On List / Detail Pages)
+                                        </div>
+                                        <div className="space-y-1.5">
+                                            {[
+                                                { keys: ["N"], desc: "New Bill / PO / Return / Vendor / Invoice / Item" },
+                                                { keys: ["C", "R"], desc: "Quick-open New Sales Invoice from anywhere" },
+                                            ].map((row, idx) => (
+                                                <div key={idx} className="flex items-center justify-between gap-2 py-0.5">
+                                                    <span className="text-[#525252]">{row.desc}</span>
+                                                    <span className="flex items-center gap-1 shrink-0">
+                                                        {row.keys.map((k, ki) => (
+                                                            <kbd
+                                                                key={ki}
+                                                                className="px-1.5 py-0.5 rounded bg-[#FAFAFA] border border-[#D4D4D8] font-mono text-[10px] font-semibold text-[#1B1B1B]"
+                                                            >
+                                                                {k}
+                                                            </kbd>
+                                                        ))}
+                                                    </span>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                        )}
+                    </div>
+
                     {/* Notification Bell */}
                     <div className="relative" ref={notificationRef}>
                         <button

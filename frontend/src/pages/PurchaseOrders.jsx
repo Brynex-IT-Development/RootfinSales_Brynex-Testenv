@@ -5,7 +5,7 @@ import Header from "../components/Header";
 import baseUrl from "../api/api";
 import { mapLocNameToWarehouse as mapWarehouse } from "../utils/warehouseMapping";
 import useSidebar from "../hooks/useSidebar";
-import { getUserStoreName } from "../utils/storeService";
+import { getActiveStores, getUserStoreName } from "../utils/storeService";
 
 const currency = (value) =>
   new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 }).format(value || 0);
@@ -29,29 +29,32 @@ const PurchaseOrders = () => {
       setLoading(true);
       try {
         const userStr = localStorage.getItem("rootfinuser");
-        const user = userStr ? JSON.parse(userStr) : null;
+        let user = null;
+        try {
+          user = userStr ? JSON.parse(userStr) : null;
+        } catch {
+          user = null;
+        }
         const userId = user?.email || null;
         const userPower = user?.power || "";
 
-        let searchParam;
-        if (searchOrderNumber) {
-          searchParam = `orderNumber=${encodeURIComponent(searchOrderNumber)}`;
-        } else if (userId) {
-          const params = new URLSearchParams({ userId });
-          if (userPower) params.append("userPower", userPower);
-          if (user?.locCode) params.append("locCode", user.locCode);
-          let userLocName = "";
-          if (user?.locCode) {
-            const loc = fallbackLocations.find(l => l.locCode === user.locCode || l.locCode === String(user.locCode));
-            if (loc) userLocName = loc.locName;
-          }
-          if (!userLocName) userLocName = getUserStoreName(user);
-          const userWarehouse = mapWarehouse(userLocName);
-          if (userWarehouse) params.append("warehouse", userWarehouse);
-          searchParam = params.toString();
-        } else {
-          searchParam = "";
+        const params = new URLSearchParams();
+        if (searchOrderNumber) params.append("orderNumber", searchOrderNumber);
+        if (userId) params.append("userId", userId);
+        if (userPower) params.append("userPower", userPower);
+        if (user?.locCode) params.append("locCode", user.locCode);
+
+        const activeStores = getActiveStores();
+        let userLocName = "";
+        if (user?.locCode) {
+          const loc = activeStores.find(l => l.locCode === user.locCode || l.locCode === String(user.locCode));
+          if (loc) userLocName = loc.locName;
         }
+        if (!userLocName) userLocName = getUserStoreName(user);
+        const userWarehouse = mapWarehouse(userLocName);
+        if (userWarehouse) params.append("warehouse", userWarehouse);
+
+        const searchParam = params.toString();
 
         const url = `${API_URL}/api/purchase/orders${searchParam ? `?${searchParam}` : ""}`;
         const response = await fetch(url);

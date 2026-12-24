@@ -1,7 +1,7 @@
 import PurchaseOrder from "../model/PurchaseOrder.js";
 import { nextPurchaseOrder } from "../utils/nextPurchaseOrder.js";
 import { sendTestEmail } from "../utils/emailService.js";
-import { isWarehouseStore } from "../utils/storeResolver.js";
+import { isWarehouseStore, storeName as resolveStoreName } from "../utils/storeResolver.js";
 import { isAdminUserId } from "../utils/adminUsers.js";
 
 // Get next purchase order number
@@ -68,38 +68,41 @@ export const getPurchaseOrders = async (req, res) => {
     
     const query = {};
     
-    // If orderNumber is provided, find by orderNumber (for searching)
-    if (orderNumber) {
-      query.orderNumber = orderNumber;
-      console.log(`Searching by orderNumber: ${orderNumber}`);
-    } else {
-      // Filter by user email only - admin users see all data
-      const isAdminEmail = await isAdminUserId(userId); // admin by role, not by email
-      const isAdmin = isAdminEmail ||
-                      (userPower && (userPower.toLowerCase() === 'admin' || userPower.toLowerCase() === 'super_admin')) ||
-                      (locCode && isWarehouseStore(locCode));
-      
-      // If admin has switched to a specific store (not Warehouse), filter by that store
-      const isAdminViewingSpecificStore = isAdmin && warehouse && warehouse !== "All Stores";
-      
-      if ((!isAdmin || isAdminViewingSpecificStore) && warehouse) {
-        // Check warehouse, branch, or locCode fields for compatibility with old orders
-        query.$or = [
-          { warehouse: warehouse },
-          { branch: warehouse },
-          { locCode: warehouse }
-        ];
-        console.log(`📦 Filtering purchase orders for warehouse: ${warehouse}`);
+    // Filter by own store for non-admin users, or switched store for admin users
+    const isAdminEmail = await isAdminUserId(userId);
+    const isAdmin =
+      isAdminEmail ||
+      (userPower && (userPower.toLowerCase() === "admin" || userPower.toLowerCase() === "super_admin")) ||
+      (locCode && isWarehouseStore(locCode));
+
+    const isAdminViewingSpecificStore = isAdmin && warehouse && warehouse !== "All Stores";
+    const effectiveStoreName = warehouse || (locCode ? resolveStoreName(locCode) : "");
+
+    if (!isAdmin || isAdminViewingSpecificStore) {
+      const storeOr = [];
+      if (effectiveStoreName && effectiveStoreName !== "All Stores") {
+        storeOr.push({ warehouse: effectiveStoreName }, { branch: effectiveStoreName }, { locCode: effectiveStoreName });
+      }
+      if (!isAdmin && locCode) {
+        storeOr.push({ locCode: String(locCode) });
+      }
+      if (storeOr.length > 0) {
+        query.$or = storeOr;
+        console.log(`📦 Filtering purchase orders for store:`, storeOr);
       } else if (!isAdmin && userId) {
         const userIdStr = userId.toString();
-        // Use email as primary identifier - case insensitive match
-        if (userIdStr.includes('@')) {
-          query.userId = { $regex: `^${userIdStr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, $options: 'i' };
+        if (userIdStr.includes("@")) {
+          query.userId = { $regex: `^${userIdStr.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, $options: "i" };
         } else {
           query.userId = userIdStr;
         }
       }
-      // If admin, no userId filter - show all orders
+    }
+
+    // If orderNumber is provided, apply it alongside any store-level scoping
+    if (orderNumber) {
+      query.orderNumber = orderNumber;
+      console.log(`Searching by orderNumber: ${orderNumber}`);
     }
     
     if (status) query.status = status;

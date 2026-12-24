@@ -136,6 +136,10 @@ const transactionSchema = new mongoose.Schema(
     subCategory1:    { type: String, default: "" },
     totalTransaction:{ type: Number, default: 0 },
     discountAmount:  { type: Number, default: 0 },
+    voucherDiscountAmount: { type: Number, default: 0 },
+    loyaltyDiscountAmount: { type: Number, default: 0 },
+    giftCardRedeemedAmount:{ type: Number, default: 0 },
+    giftCardSaleAmount:    { type: Number, default: 0 },
 
     /* Edit tracking fields */
     editedBy:     { type: String },

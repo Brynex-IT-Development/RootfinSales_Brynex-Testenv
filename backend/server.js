@@ -36,6 +36,7 @@ import PermissionRoutes from "./route/PermissionRoutes.js";
 import NotificationRoutes from "./route/NotificationRoutes.js";
 import DashboardRoutes from "./route/DashboardRoutes.js";
 import SubscriptionRoutes from "./route/SubscriptionRoutes.js";
+import OfferRoutes from "./route/OfferRoutes.js";
 import { readOnlyWhenExpired } from "./utils/subscription.js";
 import setupSwagger   from "./swagger.js";
 
@@ -150,6 +151,7 @@ app.use("/api/permissions", PermissionRoutes);
 app.use("/api/notifications", NotificationRoutes);
 app.use("/user/notifications", NotificationRoutes);
 app.use("/api/dashboard", DashboardRoutes);
+app.use("/api/offers", OfferRoutes);
 
 // Test route to verify server is running
 app.get("/api/test", (_req, res) => {

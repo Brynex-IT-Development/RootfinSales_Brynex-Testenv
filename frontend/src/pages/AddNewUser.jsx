@@ -6,10 +6,12 @@ import baseUrl from "../api/api";
 import { useSidebar } from "../hooks/useSidebar";
 import { fetchActiveStores, saveCustomStore } from "../utils/storeService";
 import Header from "../components/Header.jsx";
+import { useKeyboardFormNav } from "../hooks/useKeyboardFormNav";
 
 import AppSelect from "../components/AppSelect.jsx";
 const AddNewUser = () => {
     const isSidebarOpen = useSidebar();
+    const formContainerRef = useRef(null);
     const navigate = useNavigate();
 
     // Form states (preserving all original fields & role options)
@@ -242,13 +244,20 @@ const AddNewUser = () => {
         </div>
     );
 
+    useKeyboardFormNav({
+        containerRef: formContainerRef,
+        onSave: () => handleSubmit({ preventDefault: () => {} }),
+        enabled: !loading,
+        autoFocusFirst: false,
+    });
+
     return (
-        <div className="min-h-screen bg-[#FFFFFF]">
+        <div ref={formContainerRef} data-kb-form="true" className="min-h-screen bg-[#FFFFFF]">
             <Header title="Add New User" />
 
             <div className={`transition-all duration-300 ${isSidebarOpen ? "ml-[240px]" : "ml-0"}`}>
                 {/* Clean Page Title Header */}
-                <div className="bg-white px-8 py-4 border-b border-[#E5E5E5] flex items-center justify-between">
+                <div className="bg-white px-8 py-4 border-b border-[#E5E5E5] flex items-center justify-between gap-4">
                     <h1 className="text-[18px] font-semibold text-[#212121]">Add New User</h1>
                 </div>
 

@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { useSidebar } from "../hooks/useSidebar.js";
+import { useKeyboardFormNav } from "../hooks/useKeyboardFormNav";
 import { useActiveStores } from "../utils/storeService.js";
 import { isAdminOrSuperAdmin, normalizeRole } from "../utils/roleUtils";
 import Header from "../components/Header.jsx";
@@ -286,6 +287,7 @@ const localDate = () => {
 
 const DirectIndirectExpenses = ({ initialType = "direct" }) => {
   const isSidebarOpen = useSidebar();
+  const formContainerRef = useRef(null);
   const location = useLocation();
   const navigate = useNavigate();
   const { stores: activeStores } = useActiveStores();
@@ -553,8 +555,15 @@ const DirectIndirectExpenses = ({ initialType = "direct" }) => {
     navigate("/record-expense");
   };
 
+  useKeyboardFormNav({
+    containerRef: formContainerRef,
+    onSave: () => handleSubmit({ preventDefault: () => {} }),
+    enabled: !isSubmitting,
+    autoFocusFirst: true,
+  });
+
   return (
-    <div className="min-h-screen bg-[#FFFFFF]">
+    <div ref={formContainerRef} data-kb-form="true" className="min-h-screen bg-[#FFFFFF]">
       <Helmet>
         <title>Record Expense | RootFin</title>
       </Helmet>
@@ -563,7 +572,7 @@ const DirectIndirectExpenses = ({ initialType = "direct" }) => {
 
       <div className={`transition-all duration-300 ${isSidebarOpen ? "ml-[240px]" : "ml-0"}`}>
         {/* Clean Page Title Header */}
-        <div className="bg-white px-8 py-4 border-b border-[#E5E5E5] flex items-center justify-between">
+        <div className="bg-white px-8 py-4 border-b border-[#E5E5E5] flex items-center justify-between gap-4">
           <h1 className="text-[18px] font-semibold text-[#212121]">Record Expense</h1>
         </div>
 

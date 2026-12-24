@@ -7,6 +7,7 @@ import { Search, ChevronDown, X, Info } from "lucide-react";
 import ImageUpload from "../components/ImageUpload";
 import baseUrl from "../api/api";
 import useSidebar from "../hooks/useSidebar";
+import { useKeyboardFormNav } from "../hooks/useKeyboardFormNav";
 
 import AppSelect from "../components/AppSelect.jsx";
 const Input = ({ label, placeholder = "", hint, type = "text", right, ...props }) => (
@@ -610,8 +611,13 @@ const PurchaseVendorCreate = () => {
 
     try {
       const userStr = localStorage.getItem("rootfinuser");
-      const user = userStr ? JSON.parse(userStr) : null;
-      const userId = user?._id || user?.id || user?.email || user?.locCode || null;
+      let user = null;
+      try {
+        user = userStr ? JSON.parse(userStr) : null;
+      } catch {
+        user = null;
+      }
+      const userId = user?.email || user?._id || user?.id || user?.locCode || null;
       const locCode = user?.locCode || "";
 
       if (!userId) {
@@ -672,10 +678,14 @@ const PurchaseVendorCreate = () => {
             data: base64Data,
           };
         }),
-        payables: 0,
-        credits: 0,
-        itemsToReceive: 0,
-        totalItemsOrdered: 0,
+        ...(!isEditMode
+          ? {
+              payables: 0,
+              credits: 0,
+              itemsToReceive: 0,
+              totalItemsOrdered: 0,
+            }
+          : {}),
         userId,
         locCode,
       };
@@ -710,10 +720,14 @@ const PurchaseVendorCreate = () => {
     }
   };
 
-  useEnterToSave((e) => {
-    const syntheticEvent = e || { preventDefault: () => {} };
-    save(syntheticEvent);
-  }, saving);
+  const formContainerRef = useRef(null);
+
+  useKeyboardFormNav({
+    containerRef: formContainerRef,
+    onSave: () => save({ preventDefault: () => {} }),
+    enabled: !saving && !loading,
+    autoFocusFirst: !isEditMode,
+  });
 
   if (loading) {
     return (
@@ -730,7 +744,7 @@ const PurchaseVendorCreate = () => {
   }
 
   return (
-    <div className="invoice-page-wrapper min-h-screen bg-[#FAFAFA] text-[#212121]">
+    <div ref={formContainerRef} data-kb-form="true" className="invoice-page-wrapper min-h-screen bg-[#FAFAFA] text-[#212121]">
       <Header title={isEditMode ? "Edit Vendor" : "Add New Vendors"} />
       <div className={`transition-all duration-300 ${isSidebarOpen ? "ml-[240px]" : "ml-0"}`}>
         {/* Clean Page Title Header */}
@@ -738,13 +752,15 @@ const PurchaseVendorCreate = () => {
           <h1 className="text-[18px] font-semibold text-[#1B1B1B]">
             {isEditMode ? "Edit Vendor" : "Add New Vendor"}
           </h1>
-          <Link
-            to={isEditMode ? `/purchase/vendors/${id}` : "/purchase/vendors"}
-            className="inline-flex items-center gap-1.5 h-[38px] px-4 rounded-[10px] border border-[#E5E5E5] bg-white hover:bg-[#FAFAFA] text-[13px] font-medium text-[#F2572B] transition-colors"
-          >
-            <X size={14} className="text-[#F2572B]" />
-            <span>Close</span>
-          </Link>
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <Link
+              to={isEditMode ? `/purchase/vendors/${id}` : "/purchase/vendors"}
+              className="inline-flex items-center gap-1.5 h-[38px] px-4 rounded-[10px] border border-[#E5E5E5] bg-white hover:bg-[#FAFAFA] text-[13px] font-medium text-[#F2572B] transition-colors"
+            >
+              <X size={14} className="text-[#F2572B]" />
+              <span>Close</span>
+            </Link>
+          </div>
         </div>
 
         <form onSubmit={save} className="p-5 md:p-6 space-y-5">

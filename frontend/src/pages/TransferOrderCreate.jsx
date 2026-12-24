@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useMemo } from "react";
-import { useEnterToSave } from "../hooks/useEnterToSave";
+import { useKeyboardFormNav } from "../hooks/useKeyboardFormNav";
 import { createPortal } from "react-dom";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { Search, X, Plus, Trash2, ArrowLeftRight, Package, FileText, ChevronDown } from "lucide-react";
@@ -1193,6 +1193,7 @@ const TransferOrderCreate = () => {
   const { id } = useParams();
   const navigate = useNavigate();
   const isSidebarOpen = useSidebar();
+  const formContainerRef = useRef(null);
   const API_URL = baseUrl?.baseUrl?.replace(/\/$/, "") || "http://localhost:7000";
   const isEditMode = !!id;
 
@@ -1915,9 +1916,14 @@ const TransferOrderCreate = () => {
     }
   };
 
-  // Enter key to save transfer order - DISABLED to allow barcode scanning
-  // Users can click the save buttons instead
-  // useEnterToSave(() => handleSave("transferred"), saving, { disabled: isItemInputFocused });
+  // Rapid keyboard-first flow: Enter -> next field | ↑↓+Enter -> dropdown | S -> Save
+  useKeyboardFormNav({
+    containerRef: formContainerRef,
+    onSave: () => handleSave("in_transit"),
+    onSaveDraft: () => handleSave("draft"),
+    enabled: !saving && !loading,
+    autoFocusFirst: !isEditMode,
+  });
 
   if (loading) {
     return (
@@ -1931,14 +1937,16 @@ const TransferOrderCreate = () => {
   }
 
   return (
-    <div className="min-h-screen bg-[#FAFAFA] text-[#212121]">
+    <div ref={formContainerRef} data-kb-form="true" className="min-h-screen bg-[#FAFAFA] text-[#212121]">
       <Header title={isEditMode ? "Edit Transfer Order" : "New Transfer Order"} />
       <div className={`transition-all duration-300 ${isSidebarOpen ? 'ml-[240px]' : 'ml-0'}`}>
         {/* Clean Page Title Header */}
         <div className="bg-white px-6 md:px-8 py-4 border-b border-[#E5E5E5] flex flex-wrap items-center justify-between gap-4">
-          <h1 className="text-[18px] font-semibold text-[#212121]">
-            {isEditMode ? "Edit Transfer Order" : "New Transfer Order"}
-          </h1>
+          <div className="flex items-center gap-3 flex-wrap">
+            <h1 className="text-[18px] font-semibold text-[#212121]">
+              {isEditMode ? "Edit Transfer Order" : "New Transfer Order"}
+            </h1>
+          </div>
           <div className="flex flex-wrap items-center gap-2.5">
             {/* Cancel */}
             <button

@@ -579,6 +579,9 @@ const BillDetail = () => {
                       Qty
                     </th>
                     <th className="text-right py-3 px-4 text-xs font-semibold text-[#64748b] uppercase tracking-wide border-r border-[#e6eafb]">
+                      Sticker Qty
+                    </th>
+                    <th className="text-right py-3 px-4 text-xs font-semibold text-[#64748b] uppercase tracking-wide border-r border-[#e6eafb]">
                       Cost Price
                     </th>
                     <th className="text-right py-3 px-4 text-xs font-semibold text-[#64748b] uppercase tracking-wide border-r border-[#e6eafb]">
@@ -607,6 +610,9 @@ const BillDetail = () => {
                       </td>
                       <td className="py-3 px-4 text-sm text-[#1f2937] text-right border-r border-[#e6eafb]">
                         {item.quantity?.toFixed(2) || "0.00"} PCS
+                      </td>
+                      <td className="py-3 px-4 text-sm text-[#1f2937] text-right border-r border-[#e6eafb]">
+                        {item.stickerQuantity !== undefined && item.stickerQuantity !== null ? item.stickerQuantity : 1}
                       </td>
                       <td className="py-3 px-4 text-sm text-[#1f2937] text-right border-r border-[#e6eafb]">
                         {formatCurrency(item.rate || item.costPrice || 0).replace('₹', '').trim()}

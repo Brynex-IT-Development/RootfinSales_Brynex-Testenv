@@ -1,4 +1,5 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
+import { useKeyboardFormNav } from "../hooks/useKeyboardFormNav";
 import { FaEye, FaEyeSlash, FaEdit, FaTrash } from "react-icons/fa";
 import Header from "../components/Header";
 import baseUrl from "../api/api";
@@ -6,6 +7,7 @@ import useSidebar from "../hooks/useSidebar";
 
 const ManageStores = () => {
   const isSidebarOpen = useSidebar();
+  const formContainerRef = useRef(null);
     const [username, setUsername] = useState("");
     const [email, setEmail] = useState("");
     const [password, setPassword] = useState("");
@@ -222,16 +224,25 @@ const ManageStores = () => {
         }
     };
 
+    useKeyboardFormNav({
+        containerRef: formContainerRef,
+        onSave: () => handleSubmit({ preventDefault: () => {} }),
+        enabled: !loading && !showResetForm,
+        autoFocusFirst: false,
+    });
+
     return (
         <>
             <Header title="Manage Stores" />
-            <div className="ml-[290px] mt-[80px] p-4">
+            <div ref={formContainerRef} data-kb-form="true" className="ml-[290px] mt-[80px] p-4">
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                     {/* Add New Store Section */}
                     <div className="bg-white shadow-lg rounded-lg p-8">
-                        <h2 className="text-2xl font-semibold text-center mb-6 text-[#016E5B]">
-                            {isEditMode ? "Edit Store" : "Add New Store"}
-                        </h2>
+                        <div className="flex items-center justify-between gap-3 mb-6">
+                            <h2 className="text-2xl font-semibold text-[#016E5B]">
+                                {isEditMode ? "Edit Store" : "Add New Store"}
+                            </h2>
+                        </div>
                         
                         {isEditMode && (
                             <div className="mb-4 p-3 bg-blue-50 border border-blue-200 rounded-lg">

@@ -1,4 +1,5 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
+import { useKeyboardFormNav } from "../hooks/useKeyboardFormNav";
 import { FaEye, FaEyeSlash } from "react-icons/fa";
 import { useParams, useLocation, useNavigate } from "react-router-dom";
 import Header from "../components/Header";
@@ -10,6 +11,7 @@ import { fetchActiveStores, saveCustomStore, removeCustomStore } from "../utils/
 import AppSelect from "../components/AppSelect.jsx";
 const EditUser = () => {
     const isSidebarOpen = useSidebar();
+    const formContainerRef = useRef(null);
     const { id } = useParams();
     const location = useLocation();
     const navigate = useNavigate();
@@ -157,14 +159,23 @@ const EditUser = () => {
     const isStoreAdmin = isStore || isWarehouse;
     const isClusterAdmin = role === "cluster_admin";
 
+    useKeyboardFormNav({
+        containerRef: formContainerRef,
+        onSave: () => handleSubmit({ preventDefault: () => {} }),
+        enabled: !loading,
+        autoFocusFirst: false,
+    });
+
     return (
         <>
             <Header title="Edit User" />
-            <div className={`p-6 transition-all duration-300 ${isSidebarOpen ? "ml-[240px]" : "ml-0"}`}>
+            <div ref={formContainerRef} data-kb-form="true" className={`p-6 transition-all duration-300 ${isSidebarOpen ? "ml-[240px]" : "ml-0"}`}>
                 <div className="max-w-2xl mx-auto bg-white shadow-lg rounded-2xl p-8 border border-gray-100">
-                    <h2 className="text-2xl font-bold text-center mb-6 text-gray-900">
-                        Edit User
-                    </h2>
+                    <div className="flex items-center justify-between gap-3 mb-6">
+                        <h2 className="text-2xl font-bold text-gray-900">
+                            Edit User
+                        </h2>
+                    </div>
 
                     <form onSubmit={handleSubmit} className="space-y-4">
                         {/* Role selection */}

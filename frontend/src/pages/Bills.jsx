@@ -10,7 +10,9 @@ import { mapLocNameToWarehouse as mapWarehouse } from "../utils/warehouseMapping
 import ImageUpload from "../components/ImageUpload";
 import useSidebar from "../hooks/useSidebar";
 import Header from "../components/Header";
-import { getActiveStores, storeNameOptions, useActiveStores, getUserStoreName, findStore } from "../utils/storeService.js";
+import { getActiveStores, storeNameOptions, useActiveStores, getUserStoreName, findStore, isWarehouseStore } from "../utils/storeService.js";
+import { isAdminOrSuperAdmin, isWarehouseAdmin } from "../utils/roleUtils.js";
+import { useKeyboardFormNav, focusNextField, focusAndSelectField } from "../hooks/useKeyboardFormNav";
 
 import AppSelect from "../components/AppSelect.jsx";
 import { printBills, downloadBillsPdf } from "../utils/billDocument.js";
@@ -254,12 +256,15 @@ const TaxDropdown = ({ rowId, value, onChange, taxOptions, nonTaxableOptions, on
 };
 
 // VendorDropdown Component
-const VendorDropdown = ({ value, onChange, onNewVendor }) => {
+const VendorDropdown = ({ value, onChange, onNewVendor, autoFocus = false }) => {
   const API_URL = baseUrl?.baseUrl?.replace(/\/$/, "") || "http://localhost:7000";
   const buttonRef = useRef(null);
   const dropdownRef = useRef(null);
+  const optionRefs = useRef([]);
+  const suppressFocusOpenRef = useRef(false);
   const [isOpen, setIsOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState("");
+  const [highlightedIndex, setHighlightedIndex] = useState(0);
   const [vendors, setVendors] = useState([]);
   const [loading, setLoading] = useState(false);
   const [selectedVendor, setSelectedVendor] = useState(null);
@@ -276,15 +281,25 @@ const VendorDropdown = ({ value, onChange, onNewVendor }) => {
       try {
         // Get user info
         const userStr = localStorage.getItem("rootfinuser");
-        const user = userStr ? JSON.parse(userStr) : null;
-        const userId = user?._id || user?.id || user?.email || user?.locCode || null;
-        
+        let user = null;
+        try {
+          user = userStr ? JSON.parse(userStr) : null;
+        } catch {
+          user = null;
+        }
+        const userId = user?.email || user?._id || user?.id || user?.locCode || null;
+        const userPower = user?.power || "";
+        const locCode = user?.locCode || "";
+
         let vendorsFromAPI = [];
-        
+
         // Try to fetch from MongoDB API first
         if (userId) {
           try {
-            const response = await fetch(`${API_URL}/api/purchase/vendors?userId=${userId}`);
+            const params = new URLSearchParams({ userId: String(userId) });
+            if (userPower) params.append("userPower", userPower);
+            if (locCode) params.append("locCode", locCode);
+            const response = await fetch(`${API_URL}/api/purchase/vendors?${params.toString()}`);
             if (response.ok) {
               const data = await response.json();
               vendorsFromAPI = Array.isArray(data) ? data : [];
@@ -438,10 +453,25 @@ const VendorDropdown = ({ value, onChange, onNewVendor }) => {
     return displayName.includes(searchLower) || companyName.includes(searchLower) || email.includes(searchLower);
   });
 
-  const handleSelectVendor = (vendor) => {
+  useEffect(() => {
+    setHighlightedIndex(0);
+  }, [searchTerm, isOpen]);
+
+  useEffect(() => {
+    if (isOpen && optionRefs.current[highlightedIndex]) {
+      optionRefs.current[highlightedIndex].scrollIntoView({ block: "nearest" });
+    }
+  }, [highlightedIndex, isOpen]);
+
+  const handleSelectVendor = (vendor, moveNext = false) => {
     onChange(vendor);
     setIsOpen(false);
     setSearchTerm("");
+    if (moveNext && buttonRef.current) {
+      setTimeout(() => {
+        focusNextField(buttonRef.current, null, 1);
+      }, 0);
+    }
   };
 
   const handleClearVendor = (e) => {
@@ -450,9 +480,57 @@ const VendorDropdown = ({ value, onChange, onNewVendor }) => {
     setSelectedVendor(null);
   };
 
+  const handleSearchKeyDown = (e) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (filteredVendors.length > 0) {
+        setHighlightedIndex((prev) => (prev + 1) % filteredVendors.length);
+      }
+      return;
+    }
+    if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (filteredVendors.length > 0) {
+        setHighlightedIndex((prev) => (prev - 1 + filteredVendors.length) % filteredVendors.length);
+      }
+      return;
+    }
+    if (e.key === "Enter") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.shiftKey) {
+        setIsOpen(false);
+        setSearchTerm("");
+        if (buttonRef.current) {
+          suppressFocusOpenRef.current = true;
+          focusNextField(buttonRef.current, null, -1);
+        }
+        return;
+      }
+      if (filteredVendors.length > 0) {
+        const chosen = filteredVendors[highlightedIndex] || filteredVendors[0];
+        handleSelectVendor(chosen, true);
+      } else if (selectedVendor) {
+        setIsOpen(false);
+        setSearchTerm("");
+        setTimeout(() => focusNextField(buttonRef.current, null, 1), 0);
+      }
+      return;
+    }
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      setIsOpen(false);
+      setSearchTerm("");
+      suppressFocusOpenRef.current = true;
+      buttonRef.current?.focus();
+    }
+  };
+
   const dropdownPortal = isOpen ? (
     <div
       ref={dropdownRef}
+      data-kb-dropdown-menu="true"
       style={{
         position: "fixed",
         top: dropdownPos.top,
@@ -468,6 +546,7 @@ const VendorDropdown = ({ value, onChange, onNewVendor }) => {
             type="text"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
+            onKeyDown={handleSearchKeyDown}
             placeholder="Search vendors..."
             className="h-6 w-full border-none bg-transparent text-xs text-gray-800 outline-none placeholder:text-gray-400"
             onClick={(e) => e.stopPropagation()}
@@ -482,7 +561,7 @@ const VendorDropdown = ({ value, onChange, onNewVendor }) => {
               {searchTerm ? "No vendors found" : "No vendors available"}
             </div>
           ) : (
-            filteredVendors.map((vendor) => {
+            filteredVendors.map((vendor, idx) => {
               const vendorId = vendor._id || vendor.id;
               const isSelected = Boolean(
                 value && (
@@ -497,14 +576,19 @@ const VendorDropdown = ({ value, onChange, onNewVendor }) => {
                   ))
                 )
               );
+              const isHighlighted = idx === highlightedIndex;
               
               return (
                 <div
                   key={vendor._id || vendor.id}
-                  onClick={() => handleSelectVendor(vendor)}
+                  ref={(el) => { optionRefs.current[idx] = el; }}
+                  onMouseEnter={() => setHighlightedIndex(idx)}
+                  onClick={() => handleSelectVendor(vendor, true)}
                   className={`px-4 py-2.5 cursor-pointer text-xs transition-colors ${
-                    isSelected
+                    isHighlighted
                       ? "bg-[#F2572B] text-white font-medium"
+                      : isSelected
+                      ? "bg-[#FDE3D9] text-[#1B1B1B] font-medium"
                       : "text-gray-700 hover:bg-purple-50 hover:text-purple-900"
                   }`}
                 >
@@ -537,6 +621,38 @@ const VendorDropdown = ({ value, onChange, onNewVendor }) => {
           <input
             ref={buttonRef}
             onClick={toggleDropdown}
+            onFocus={() => {
+              if (suppressFocusOpenRef.current) {
+                suppressFocusOpenRef.current = false;
+                return;
+              }
+              if (!isOpen && !selectedVendor) {
+                updatePos();
+                setIsOpen(true);
+              }
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "ArrowDown" || e.key === "ArrowUp" || e.key === " ") {
+                e.preventDefault();
+                e.stopPropagation();
+                updatePos();
+                setIsOpen(true);
+              } else if (e.key === "Enter") {
+                e.preventDefault();
+                e.stopPropagation();
+                if (e.shiftKey) {
+                  focusNextField(buttonRef.current, null, -1);
+                } else if (selectedVendor) {
+                  focusNextField(buttonRef.current, null, 1);
+                } else {
+                  updatePos();
+                  setIsOpen(true);
+                }
+              }
+            }}
+            data-kb-trigger="true"
+            data-kb-custom-enter="true"
+            data-kb-autofocus={autoFocus ? "true" : undefined}
             type="text"
             readOnly
             value={selectedVendor ? (selectedVendor.displayName || selectedVendor.companyName || "") : ""}
@@ -808,6 +924,7 @@ const ItemDropdown = ({
           <input
             ref={inputRef}
             type="text"
+            data-bill-row-first={rowId}
             value={inputValue}
             onChange={handleInputChange}
             onFocus={() => {
@@ -925,12 +1042,46 @@ const NewBillForm = ({ billId, isEditMode = false }) => {
   const { stores: backendStores } = useActiveStores();
   const isSidebarOpen = useSidebar();
   const navigate = useNavigate();
+  const formContainerRef = useRef(null);
   const API_URL = baseUrl?.baseUrl?.replace(/\/$/, "") || "http://localhost:7000";
+
+  // Determine store-level vs admin/warehouse access
+  const currentUser = (() => {
+    try {
+      const raw = localStorage.getItem("rootfinuser");
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  })();
+  const isAdminOrWarehouseUser = Boolean(
+    isAdminOrSuperAdmin(currentUser) ||
+      isWarehouseAdmin(currentUser) ||
+      isWarehouseStore(currentUser?.locCode, backendStores)
+  );
+  const ownStoreName = !isAdminOrWarehouseUser
+    ? (getUserStoreName(currentUser, backendStores) || currentUser?.storeName || currentUser?.locName || "Warehouse")
+    : "Warehouse";
+
+  // Live draft bill tracking (allows auto-adding items to a draft bill immediately on entry)
+  const [activeBillId, setActiveBillId] = useState(billId || null);
+  const activeBillIdRef = useRef(billId || null);
+  const [billStatus, setBillStatus] = useState("draft");
+  const billStatusRef = useRef("draft");
+  const [draftSyncState, setDraftSyncState] = useState("idle"); // "idle" | "saving" | "saved" | "error"
+  const [draftSyncInfo, setDraftSyncInfo] = useState({ count: 0, time: "", error: "" });
+  const draftSaveInFlightRef = useRef(null);
+  const draftSaveQueuedRowsRef = useRef(null);
+  const draftDebounceTimerRef = useRef(null);
+  const lastSyncedDraftSigRef = useRef("");
+  const loadingBillRef = useRef(Boolean(isEditMode && billId));
+  const manualSavingRef = useRef(false);
+
   const [vendorName, setVendorName] = useState("");
   const [selectedVendor, setSelectedVendor] = useState(null);
   const [sourceOfSupply, setSourceOfSupply] = useState("");
   const [destinationOfSupply, setDestinationOfSupply] = useState("[KL] - Kerala");
-  const [branch, setBranch] = useState("Warehouse");
+  const [branch, setBranch] = useState(ownStoreName);
   const [saving, setSaving] = useState(false);
   const [loadingBill, setLoadingBill] = useState(false);
   const [billNumber, setBillNumber] = useState("");
@@ -939,17 +1090,27 @@ const NewBillForm = ({ billId, isEditMode = false }) => {
   const [dueDate, setDueDate] = useState("");
   const billDateInputRef = useRef(null);
   const dueDateInputRef = useRef(null);
-  const [warehouse, setWarehouse] = useState("Warehouse");
+  const [warehouse, setWarehouse] = useState(ownStoreName);
   // Keep the selected warehouse spelled exactly like the backend store (e.g. "warehouse"),
-  // so the dropdown shows one entry and the value matches an option.
+  // and lock store-level users to their own store.
   useEffect(() => {
-    if (!backendStores?.length || !warehouse) return;
+    if (!backendStores?.length) return;
+    if (!isAdminOrWarehouseUser) {
+      const myStore = findStore(currentUser?.locCode, backendStores) || findStore(ownStoreName, backendStores);
+      const canonical = myStore?.locName || ownStoreName;
+      if (canonical && warehouse !== canonical) {
+        setWarehouse(canonical);
+        setBranch(canonical);
+      }
+      return;
+    }
+    if (!warehouse) return;
     const store = findStore(warehouse, backendStores);
     if (store?.locName && store.locName !== warehouse) {
       setWarehouse(store.locName);
       setBranch((b) => (findStore(b, backendStores)?.locName === store.locName ? store.locName : b));
     }
-  }, [backendStores, warehouse]);
+  }, [backendStores, warehouse, isAdminOrWarehouseUser, ownStoreName]);
   const [discount, setDiscount] = useState({ value: "0", type: "%" });
   const [applyDiscountAfterTax, setApplyDiscountAfterTax] = useState(false);
   const [totalTaxAmount, setTotalTaxAmount] = useState("");
@@ -1048,6 +1209,7 @@ const NewBillForm = ({ billId, isEditMode = false }) => {
       hsnCode: "",
       size: "",
       quantity: "1.00",
+      stickerQuantity: "1",
       rate: "0.00",
       sellingPrice: "0.00",
       mrp: "0.00",
@@ -1452,18 +1614,38 @@ const NewBillForm = ({ billId, isEditMode = false }) => {
   }, []);
 
 
-  // Get sequential unique piece codes (e.g. 10000101, 10000102, 10000103, 10000104) for any row with qty >= 1
-  const getPieceCodesForRow = (row) => {
-    const qty = Math.max(1, Math.round(parseFloat(row.quantity) || 1));
-    const baseCodeStr = String(row.sku || row.itemData?.sku || "").trim();
-    if (qty === 1) {
-      return [baseCodeStr || getNextUniqueProductCode()];
+  // Parse Sticker Quantity cleanly (defaults to 1 when blank; allows 0 for no stickers)
+  const getStickerQty = (row) => {
+    const raw = row?.stickerQuantity;
+    if (raw === undefined || raw === null || String(raw).trim() === "") {
+      return 1;
     }
+    const parsed = Math.round(parseFloat(raw));
+    return isNaN(parsed) ? 1 : Math.max(0, parsed);
+  };
+
+  // Split into individual unique piece SKUs only when every unit gets its own sticker
+  // (e.g., 5 units with 5 stickers). If 10 units come in 1 packet (stickerQuantity = 1),
+  // keep 1 SKU holding all 10 units so scanning that 1 sticker deducts from stock=10.
+  const shouldSplitRowByPiece = (row) => {
+    const itemQty = Math.max(1, Math.round(parseFloat(row?.quantity) || 1));
+    const stickerQty = getStickerQty(row);
+    return itemQty > 1 && stickerQty === itemQty;
+  };
+
+  // Get sequential unique piece codes for rows that split 1-per-piece, or single SKU otherwise
+  const getPieceCodesForRow = (row) => {
+    const baseCodeStr = String(row.sku || row.itemData?.sku || "").trim();
+    const resolvedBase = baseCodeStr || getNextUniqueProductCode();
+    if (!shouldSplitRowByPiece(row)) {
+      return [resolvedBase];
+    }
+    const qty = Math.max(1, Math.round(parseFloat(row.quantity) || 1));
     const codes = [];
-    const isNumericBase = /^\d+$/.test(baseCodeStr);
-    
+    const isNumericBase = /^\d+$/.test(resolvedBase);
+
     if (isNumericBase) {
-      const baseNum = parseInt(baseCodeStr, 10);
+      const baseNum = parseInt(resolvedBase, 10);
       for (let i = 0; i < qty; i++) {
         codes.push(String(baseNum + i));
       }
@@ -1475,6 +1657,17 @@ const NewBillForm = ({ billId, isEditMode = false }) => {
     return codes;
   };
 
+  // Get the exact list of sticker barcode/QR values to print, strictly driven by stickerQuantity
+  const getStickerCodesForRow = (row) => {
+    const stickerQty = getStickerQty(row);
+    if (stickerQty <= 0) return [];
+    if (shouldSplitRowByPiece(row)) {
+      return getPieceCodesForRow(row);
+    }
+    const baseCodeStr = String(row.sku || row.itemData?.sku || "").trim() || getNextUniqueProductCode();
+    return Array.from({ length: stickerQty }, () => baseCodeStr);
+  };
+
   // 1-Click Split: converts a row with Qty > 1 into N individual rows of Qty 1 each, with sequential unique codes
   const handleSplitRow = (rowId) => {
     const rowToSplit = tableRows.find((r) => r.id === rowId);
@@ -1482,7 +1675,14 @@ const NewBillForm = ({ billId, isEditMode = false }) => {
     const qty = Math.max(1, Math.round(parseFloat(rowToSplit.quantity) || 1));
     if (qty <= 1) return;
 
-    const pieceCodes = getPieceCodesForRow(rowToSplit);
+    const baseCodeStr = String(rowToSplit.sku || rowToSplit.itemData?.sku || "").trim();
+    const pieceCodes = [];
+    if (/^\d+$/.test(baseCodeStr)) {
+      const baseNum = parseInt(baseCodeStr, 10);
+      for (let i = 0; i < qty; i++) pieceCodes.push(String(baseNum + i));
+    } else {
+      for (let i = 0; i < qty; i++) pieceCodes.push(getNextUniqueProductCode());
+    }
     const allTaxOptions = [...taxOptions, ...nonTaxableOptions];
     const discountConfig = {
       value: discount.value,
@@ -1495,6 +1695,7 @@ const NewBillForm = ({ billId, isEditMode = false }) => {
         ...rowToSplit,
         id: idx === 0 ? rowToSplit.id : Date.now() + idx + Math.floor(Math.random() * 10000),
         quantity: "1.00",
+        stickerQuantity: "1",
         sku: code,
       };
       const gstCalc = calculateGSTLineItem(
@@ -1514,11 +1715,13 @@ const NewBillForm = ({ billId, isEditMode = false }) => {
     const updatedRows = [...tableRows];
     updatedRows.splice(rowIndex, 1, ...newSplitRows);
     setTableRows(updatedRows);
+    flushDraftAutoSave(updatedRows);
   };
 
-  const handleAddNewRow = () => {
+  const handleAddNewRow = (autoFocusNewRow = false) => {
+    const newRowId = Date.now();
     const newRow = {
-      id: Date.now(),
+      id: newRowId,
       item: "",
       itemData: null,
       itemDescription: "",
@@ -1528,6 +1731,7 @@ const NewBillForm = ({ billId, isEditMode = false }) => {
       hsnCode: "",
       size: "",
       quantity: "1.00",
+      stickerQuantity: "1",
       rate: "0.00",
       sellingPrice: "0.00",
       mrp: "0.00",
@@ -1550,13 +1754,24 @@ const NewBillForm = ({ billId, isEditMode = false }) => {
       isInterState: false,
       returnable: false,
     };
-    setTableRows([...tableRows, newRow]);
+    setTableRows((prev) => [...prev, newRow]);
+    if (autoFocusNewRow) {
+      requestAnimationFrame(() => {
+        requestAnimationFrame(() => {
+          const nextInput = formContainerRef.current?.querySelector(`[data-bill-row-first="${newRowId}"]`);
+          if (nextInput) focusAndSelectField(nextInput);
+        });
+      });
+    }
+    return newRowId;
   };
 
   const handleDeleteRow = (rowId) => {
     if (tableRows.length > 1) {
       // If there are multiple rows, just remove the selected row
-      setTableRows(tableRows.filter((row) => row.id !== rowId));
+      const nextRows = tableRows.filter((row) => row.id !== rowId);
+      setTableRows(nextRows);
+      flushDraftAutoSave(nextRows);
     } else {
       // If it's the last row, replace it with a blank row instead of deleting
       const newRow = {
@@ -1570,6 +1785,7 @@ const NewBillForm = ({ billId, isEditMode = false }) => {
         hsnCode: "",
         size: "",
         quantity: "1.00",
+        stickerQuantity: "1",
         rate: "0.00",
         sellingPrice: "0.00",
         mrp: "0.00",
@@ -1593,6 +1809,9 @@ const NewBillForm = ({ billId, isEditMode = false }) => {
         returnable: false,
       };
       setTableRows([newRow]);
+      if (activeBillIdRef.current) {
+        flushDraftAutoSave([newRow]);
+      }
     }
   };
 
@@ -1702,6 +1921,7 @@ const NewBillForm = ({ billId, isEditMode = false }) => {
         hsnCode: scanned.item.hsnCode || "",
         size: scanned.item.size || "",
         quantity: scanned.quantity.toString(),
+        stickerQuantity: "1",
         rate: (scanned.item.costPrice || "0.00").toString(),
         sellingPrice: (scanned.item.sellingPrice || "0.00").toString(),
         mrp: (scanned.item.mrp || scanned.item.sellingPrice || scanned.item.costPrice || "0.00").toString(),
@@ -1726,7 +1946,9 @@ const NewBillForm = ({ billId, isEditMode = false }) => {
       };
     });
     
-    setTableRows([...filtered, ...newRows]);
+    const nextRows = [...filtered, ...newRows];
+    setTableRows(nextRows);
+    flushDraftAutoSave(nextRows);
     handleBulkAddClose();
   };
 
@@ -2061,6 +2283,7 @@ const NewBillForm = ({ billId, isEditMode = false }) => {
         hsnCode: groupModalBatchHsn.trim(),
         size: groupModalBatchSize.trim(),
         quantity: "1.00",
+        stickerQuantity: "1",
         rate: costNum.toFixed(2),
         sellingPrice: sellingNum.toFixed(2),
         mrp: sellingNum.toFixed(2),
@@ -2241,6 +2464,14 @@ ${storeNameZpl}^FO81,21
     }
   };
 
+  const escapeTagHtml = (str) =>
+    String(str ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+
   // Generate standalone, 100% clean and isolated HTML document for thermal printing (92mm x 12mm Dual-Wing)
   const generateTagPrintHtml = (tagItems) => {
     const pagesHtml = tagItems
@@ -2248,16 +2479,16 @@ ${storeNameZpl}^FO81,21
         (tag) => `
       <div class="tag-page">
         <div class="tag-left">
-          ${tag.storeName ? `<div class="store-title">${tag.storeName}</div>` : ""}
+          ${tag.storeName ? `<div class="store-title">${escapeTagHtml(tag.storeName)}</div>` : ""}
           <div class="code-wrap">
             ${tag.isQr && tag.imgData ? `<img src="${tag.imgData}" class="qr-img" alt="QR Code" />` : (tag.barcodeSvg || "")}
           </div>
-          <div class="serial-code">${tag.unitCode}</div>
+          <div class="serial-code">${escapeTagHtml(tag.unitCode)}</div>
         </div>
         <div class="tag-right">
-          <div class="sku-code">${tag.currentDNo || tag.unitCode}</div>
-          <div class="item-title">${tag.itemName || "Jewelry Item"}</div>
-          <div class="price-tag">Rs. ${tag.formattedPrice}</div>
+          <div class="sku-code">${escapeTagHtml(tag.currentDNo || tag.unitCode)}</div>
+          <div class="item-title">${escapeTagHtml(tag.itemName || "Jewelry Item")}</div>
+          <div class="price-tag">Rs. ${escapeTagHtml(tag.formattedPrice)}</div>
         </div>
       </div>
     `
@@ -2497,17 +2728,23 @@ ${storeNameZpl}^FO81,21
       return;
     }
 
+    const stickerQty = getStickerQty(row);
+    if (stickerQty <= 0) {
+      showTagToast("Sticker Qty is 0 — no stickers printed", "success");
+      setPrintModalData(null);
+      return;
+    }
+
     const itemName = (row.item || row.itemData?.itemName || "Jewelry Item").trim();
     const uiItemCode = (row.itemCode || row.itemData?.itemCode || row.designNo || row.dNo || (row.sku && !/^\d{10}$/.test(String(row.sku).trim()) ? row.sku : "") || "").trim();
     const storeName = "";
-    const qty = Math.max(1, Math.round(parseFloat(row.quantity) || 1));
     const isQr = forceType ? forceType === "qr" : (String(row.category || "").toLowerCase().includes("qr") || String(row.category || "").toLowerCase() === "others");
     const formattedPrice = mrpNum % 1 === 0 ? mrpNum.toFixed(0) : mrpNum.toFixed(2);
 
     const tagItems = [];
-    const pieceCodes = getPieceCodesForRow(row);
-    for (let i = 0; i < qty; i++) {
-      const unitCode = pieceCodes[i] || getNextUniqueProductCode();
+    const stickerCodes = getStickerCodesForRow(row);
+    for (let i = 0; i < stickerQty; i++) {
+      const unitCode = stickerCodes[i] || getNextUniqueProductCode();
       const currentDNo = uiItemCode || unitCode;
       let barcodeSvg = "";
       let imgData = "";
@@ -2540,17 +2777,22 @@ ${storeNameZpl}^FO81,21
       alert("Please enter a valid MRP before printing.");
       return;
     }
+    const stickerQty = getStickerQty(row);
+    if (stickerQty <= 0) {
+      showTagToast("Sticker Qty is 0 — no stickers printed", "success");
+      setPrintModalData(null);
+      return;
+    }
     const itemName = (row.item || row.itemData?.itemName || "Jewelry Item").trim();
     const uiItemCode = (row.itemCode || row.itemData?.itemCode || row.designNo || row.dNo || (row.sku && !/^\d{10}$/.test(String(row.sku).trim()) ? row.sku : "") || "").trim();
     const storeName = "";
-    const qty = Math.max(1, Math.round(parseFloat(row.quantity) || 1));
     const isQr = forceType ? forceType === "qr" : (String(row.category || "").toLowerCase().includes("qr") || String(row.category || "").toLowerCase() === "others");
     const formattedPrice = mrpNum % 1 === 0 ? mrpNum.toFixed(0) : mrpNum.toFixed(2);
 
     const tagItems = [];
-    const pieceCodes = getPieceCodesForRow(row);
-    for (let i = 0; i < qty; i++) {
-      const unitCode = pieceCodes[i] || getNextUniqueProductCode();
+    const stickerCodes = getStickerCodesForRow(row);
+    for (let i = 0; i < stickerQty; i++) {
+      const unitCode = stickerCodes[i] || getNextUniqueProductCode();
       const currentDNo = uiItemCode || unitCode;
       let imgData = "";
       if (isQr) {
@@ -2596,19 +2838,25 @@ ${storeNameZpl}^FO81,21
       return;
     }
 
+    const stickerQty = getStickerQty(row);
+    if (stickerQty <= 0) {
+      showTagToast("Sticker Qty is 0 — skipped sticker print", "success");
+      if (printModalData) setPrintModalData(null);
+      return;
+    }
+
     const itemName = (row.item || row.itemData?.itemName || "Jewelry Item").trim();
     const uiItemCode = (row.itemCode || row.itemData?.itemCode || row.designNo || row.dNo || (row.sku && !/^\d{10}$/.test(String(row.sku).trim()) ? row.sku : "") || "").trim();
-    const qty = Math.max(1, Math.round(parseFloat(row.quantity) || 1));
 
     setIsPrintingDirect(true);
     if (silent) {
-      showTagToast(`Printing ${qty} tag(s) for ${uiItemCode || itemName}...`, "loading");
+      showTagToast(`Printing ${stickerQty} sticker(s) for ${uiItemCode || itemName}...`, "loading");
     }
 
     try {
       // Execute calibrated thermal browser print directly (Zero backend dependency)
       await handlePrintRowSku(row, forceType);
-      showTagToast(`✓ Printed ${qty} tag(s) for ${uiItemCode || itemName || "Item"}`, "success");
+      showTagToast(`✓ Printed ${stickerQty} sticker(s) for ${uiItemCode || itemName || "Item"}`, "success");
       if (printModalData) {
         setPrintModalData(null);
       }
@@ -2627,6 +2875,11 @@ ${storeNameZpl}^FO81,21
       alert("Please enter a valid MRP before printing.");
       return;
     }
+    const stickerQty = getStickerQty(row);
+    if (stickerQty <= 0) {
+      showTagToast("Sticker Qty is 0 — no stickers printed", "success");
+      return;
+    }
     if (!navigator.usb) {
       alert("WebUSB is supported in Google Chrome and Microsoft Edge. For other browsers, please use Calibrated Browser Print or Download .PRN file.");
       return;
@@ -2635,14 +2888,9 @@ ${storeNameZpl}^FO81,21
     const itemName = (row.item || row.itemData?.itemName || "Jewelry Item").trim();
     const uiItemCode = (row.itemCode || row.itemData?.itemCode || row.designNo || row.dNo || (row.sku && !/^\d{10}$/.test(String(row.sku).trim()) ? row.sku : "") || "").trim();
     const formattedPrice = mrpNum % 1 === 0 ? mrpNum.toFixed(0) : mrpNum.toFixed(2);
-    const qty = Math.max(1, Math.round(parseFloat(row.quantity) || 1));
     const isQr = forceType ? forceType === "qr" : (String(row.category || "").toLowerCase().includes("qr") || String(row.category || "").toLowerCase() === "others");
 
-    const pieceCodes = getPieceCodesForRow(row);
-    const unitCodes = [];
-    for (let i = 0; i < qty; i++) {
-      unitCodes.push(pieceCodes[i] || getNextUniqueProductCode());
-    }
+    const unitCodes = getStickerCodesForRow(row);
 
     const zpl = generateZplString({
       unitCodes,
@@ -2651,7 +2899,7 @@ ${storeNameZpl}^FO81,21
       price: formattedPrice,
       storeName: "",
       isQr,
-      qty,
+      qty: stickerQty,
       offsetX: printXOffset,
     });
 
@@ -2686,17 +2934,17 @@ ${storeNameZpl}^FO81,21
       alert("Please enter a valid MRP before downloading the .prn file.");
       return;
     }
+    const stickerQty = getStickerQty(row);
+    if (stickerQty <= 0) {
+      showTagToast("Sticker Qty is 0 — no stickers to download", "success");
+      return;
+    }
     const itemName = (row.item || row.itemData?.itemName || "Jewelry Item").trim();
     const uiItemCode = (row.itemCode || row.itemData?.itemCode || row.designNo || row.dNo || (row.sku && !/^\d{10}$/.test(String(row.sku).trim()) ? row.sku : "") || "").trim();
     const formattedPrice = mrpNum % 1 === 0 ? mrpNum.toFixed(0) : mrpNum.toFixed(2);
-    const qty = Math.max(1, Math.round(parseFloat(row.quantity) || 1));
     const isQr = forceType ? forceType === "qr" : (String(row.category || "").toLowerCase().includes("qr") || String(row.category || "").toLowerCase() === "others");
 
-    const pieceCodes = getPieceCodesForRow(row);
-    const unitCodes = [];
-    for (let i = 0; i < qty; i++) {
-      unitCodes.push(pieceCodes[i] || getNextUniqueProductCode());
-    }
+    const unitCodes = getStickerCodesForRow(row);
 
     const zpl = generateZplString({
       unitCodes,
@@ -2705,7 +2953,7 @@ ${storeNameZpl}^FO81,21
       price: formattedPrice,
       storeName: "",
       isQr,
-      qty,
+      qty: stickerQty,
       offsetX: printXOffset,
     });
 
@@ -2725,17 +2973,17 @@ ${storeNameZpl}^FO81,21
 
   // Method 2C: Copy Raw ZPL String to Clipboard
   const handleCopyZpl = (row, forceType = null) => {
+    const stickerQty = getStickerQty(row);
+    if (stickerQty <= 0) {
+      showTagToast("Sticker Qty is 0 — no ZPL to copy", "success");
+      return;
+    }
     const mrpNum = parseFloat(row.mrp) || 0;
     const itemName = (row.item || row.itemData?.itemName || "Jewelry Item").trim();
     const uiItemCode = (row.itemCode || row.itemData?.itemCode || row.designNo || row.dNo || (row.sku && !/^\d{10}$/.test(String(row.sku).trim()) ? row.sku : "") || "").trim();
     const formattedPrice = mrpNum % 1 === 0 ? mrpNum.toFixed(0) : mrpNum.toFixed(2);
-    const qty = Math.max(1, Math.round(parseFloat(row.quantity) || 1));
     const isQr = forceType ? forceType === "qr" : (String(row.category || "").toLowerCase().includes("qr") || String(row.category || "").toLowerCase() === "others");
-    const pieceCodes = getPieceCodesForRow(row);
-    const unitCodes = [];
-    for (let i = 0; i < qty; i++) {
-      unitCodes.push(pieceCodes[i] || getNextUniqueProductCode());
-    }
+    const unitCodes = getStickerCodesForRow(row);
 
     const zpl = generateZplString({
       unitCodes,
@@ -2744,7 +2992,7 @@ ${storeNameZpl}^FO81,21
       price: formattedPrice,
       storeName: "",
       isQr,
-      qty,
+      qty: stickerQty,
       offsetX: printXOffset,
     });
 
@@ -2969,6 +3217,7 @@ ${storeNameZpl}^FO81,21
   useEffect(() => {
     if (isEditMode && billId) {
       const loadBill = async () => {
+        loadingBillRef.current = true;
         setLoadingBill(true);
         try {
           const response = await fetch(`${API_URL}/api/purchase/bills/${billId}`);
@@ -2976,14 +3225,21 @@ ${storeNameZpl}^FO81,21
             throw new Error("Failed to fetch bill");
           }
           const billData = await response.json();
-          
+
+          const loadedId = billData._id || billData.id || billId;
+          const loadedStatus = (billData.status || "draft").toLowerCase();
+          activeBillIdRef.current = loadedId;
+          setActiveBillId(loadedId);
+          billStatusRef.current = loadedStatus;
+          setBillStatus(loadedStatus);
+
           // Populate form fields
           setBillNumber(billData.billNumber || "");
           setOrderNumber(billData.orderNumber || "");
           setBillDate(billData.billDate ? formatDateForInput(billData.billDate) : "");
           setDueDate(billData.dueDate ? formatDateForInput(billData.dueDate) : "");
-          setBranch(billData.branch || "Warehouse");
-          setWarehouse(billData.warehouse || "Warehouse");
+          setBranch(billData.branch || ownStoreName || "Warehouse");
+          setWarehouse(billData.warehouse || ownStoreName || "Warehouse");
           setDiscount(billData.discount || { value: "0", type: "%" });
           setApplyDiscountAfterTax(billData.applyDiscountAfterTax || false);
           setTotalTaxAmount(billData.totalTaxAmount?.toString() || "");
@@ -3019,6 +3275,10 @@ ${storeNameZpl}^FO81,21
                 item: item.itemName || "",
                 itemData: item.itemId ? { _id: item.itemId, itemName: item.itemName, sku: itemSku, hsnCode: item.hsnCode, sellingPrice: item.sellingPrice, itemGroupId: item.itemGroupId, groupId: item.itemGroupId } : null,
                 itemDescription: item.itemDescription || "",
+                category: item.category || "BR code",
+                groupName: item.groupName || "",
+                pendingGroup: item.pendingGroup || null,
+                image: item.image || "",
                 itemGroupId: item.itemGroupId || null,
                 itemId: item.itemId || null,
                 sku: itemSku,
@@ -3026,6 +3286,7 @@ ${storeNameZpl}^FO81,21
                 hsnCode: item.hsnCode || "",
                 size: item.size || "",
                 quantity: (item.quantity || 0).toString(),
+                stickerQuantity: (item.stickerQuantity !== undefined && item.stickerQuantity !== null ? item.stickerQuantity : 1).toString(),
                 rate: (item.rate || 0).toString(),
                 sellingPrice: (item.sellingPrice !== undefined && item.sellingPrice !== null ? item.sellingPrice : (item.rate || 0)).toString(),
                 mrp: (item.mrp !== undefined && item.mrp !== null ? item.mrp : (item.sellingPrice || item.rate || 0)).toString(),
@@ -3049,7 +3310,11 @@ ${storeNameZpl}^FO81,21
                 returnable: item.returnable !== undefined ? Boolean(item.returnable) : (item.itemData?.returnable !== undefined ? Boolean(item.itemData.returnable) : false),
               };
             });
-            setTableRows(rows.length > 0 ? rows : [{ id: 1, item: "", itemData: null, itemDescription: "", sku: "", hsnCode: "", size: "", quantity: "1.00", rate: "0.00", sellingPrice: "0.00", mrp: "0.00", percentage: "", tax: "", customer: "", amount: "0.00", baseAmount: "0.00", discountedAmount: "0.00", cgstAmount: "0.00", sgstAmount: "0.00", igstAmount: "0.00", lineTaxTotal: "0.00", lineTotal: "0.00", taxCode: "", taxPercent: 0, cgstPercent: 0, sgstPercent: 0, igstPercent: 0, isInterState: false, returnable: false }]);
+            setTableRows(rows.length > 0 ? rows : [{ id: 1, item: "", itemData: null, itemDescription: "", category: "BR code", sku: getNextUniqueProductCode(), itemCode: "", hsnCode: "", size: "", quantity: "1.00", stickerQuantity: "1", rate: "0.00", sellingPrice: "0.00", mrp: "0.00", percentage: "", tax: "", customer: "", amount: "0.00", baseAmount: "0.00", discountedAmount: "0.00", cgstAmount: "0.00", sgstAmount: "0.00", igstAmount: "0.00", lineTaxTotal: "0.00", lineTotal: "0.00", taxCode: "", taxPercent: 0, cgstPercent: 0, sgstPercent: 0, igstPercent: 0, isInterState: false, returnable: false }]);
+            if (loadedStatus === "draft" && rows.length > 0) {
+              setDraftSyncState("saved");
+              setDraftSyncInfo({ count: rows.length, time: "", error: "" });
+            }
           }
           
           // Set attachments
@@ -3061,10 +3326,13 @@ ${storeNameZpl}^FO81,21
           alert("Failed to load bill for editing.");
           navigate("/purchase/bills");
         } finally {
+          loadingBillRef.current = false;
           setLoadingBill(false);
         }
       };
       loadBill();
+    } else {
+      loadingBillRef.current = false;
     }
   }, [isEditMode, billId, API_URL, navigate]);
 
@@ -3145,6 +3413,243 @@ ${storeNameZpl}^FO81,21
     }
   }, [isEditMode]);
 
+  // Build a lightweight, idempotent draft bill payload from current form state
+  const parseBillDateString = (dateStr) => {
+    if (!dateStr) return null;
+    const parts = String(dateStr).split("/");
+    if (parts.length === 3) {
+      return new Date(`${parts[2]}-${parts[1]}-${parts[0]}`);
+    }
+    const d = new Date(dateStr);
+    return isNaN(d.getTime()) ? null : d;
+  };
+
+  const buildDraftPayloadFromRows = (rowsSnapshot) => {
+    const user = currentUser;
+    const userId = user?.email || user?._id || user?.id || user?.locCode || null;
+    const locCode = user?.locCode || "";
+    if (!userId) return null;
+
+    const validRows = (rowsSnapshot || []).filter((r) => (r.item || r.itemData?.itemName || "").trim() !== "");
+    if (validRows.length === 0 && !activeBillIdRef.current) return null;
+
+    const effectiveBillNumber = (billNumber || "").trim() || `BILL-${Math.floor(1000 + Math.random() * 9000)}`;
+    if (!billNumber && effectiveBillNumber) {
+      setBillNumber(effectiveBillNumber);
+    }
+
+    const mappedItems = validRows.map((row) => {
+      const qtyNum = parseFloat(row.quantity) || 0;
+      const rateNum = parseFloat(row.rate) || 0;
+      const sellingNum = parseFloat(row.sellingPrice) || 0;
+      const mrpNum = parseFloat(row.mrp) || sellingNum || 0;
+      const rowSku = (row.sku || row.itemData?.sku || "").trim();
+      const rowItemCode = (row.itemCode || row.itemData?.itemCode || row.itemData?.sku || "").trim();
+      const assignedGroupId =
+        row.itemGroupId ||
+        row.itemData?.itemGroupId ||
+        row.itemData?.groupId ||
+        (row.pendingGroup?.option === "existing" ? row.pendingGroup?.groupId : null) ||
+        null;
+
+      return {
+        itemId: row.itemId || row.itemData?._id || null,
+        itemGroupId: assignedGroupId,
+        groupName: row.groupName || row.pendingGroup?.groupName || row.pendingGroup?.name || row.itemData?.groupName || "",
+        pendingGroup: row.pendingGroup || null,
+        category: row.category || "BR code",
+        itemName: (row.item || row.itemData?.itemName || "").trim(),
+        itemDescription: row.itemDescription || "",
+        image: row.image || "",
+        size: (row.size || "").trim(),
+        hsnCode: (row.hsnCode || row.itemData?.hsnCode || "").trim(),
+        itemSku: rowSku,
+        sku: rowSku,
+        itemCode: rowItemCode,
+        quantity: qtyNum,
+        stickerQuantity: getStickerQty(row),
+        rate: rateNum,
+        sellingPrice: sellingNum,
+        mrp: mrpNum,
+        percentage: row.percentage || "",
+        tax: row.tax || "",
+        amount: parseFloat(row.amount) || qtyNum * rateNum,
+        baseAmount: parseFloat(row.baseAmount) || qtyNum * rateNum,
+        discountedAmount: parseFloat(row.discountedAmount) || qtyNum * rateNum,
+        cgstAmount: parseFloat(row.cgstAmount) || 0,
+        sgstAmount: parseFloat(row.sgstAmount) || 0,
+        igstAmount: parseFloat(row.igstAmount) || 0,
+        lineTaxTotal: parseFloat(row.lineTaxTotal) || 0,
+        lineTotal: parseFloat(row.lineTotal) || qtyNum * rateNum,
+        taxCode: row.taxCode || "",
+        taxPercent: row.taxPercent || 0,
+        cgstPercent: row.cgstPercent || 0,
+        sgstPercent: row.sgstPercent || 0,
+        igstPercent: row.igstPercent || 0,
+        isInterState: Boolean(row.isInterState),
+        returnable: Boolean(row.returnable),
+      };
+    });
+
+    const subTotalNum = mappedItems.reduce((sum, it) => sum + (parseFloat(it.quantity) || 0) * (parseFloat(it.rate) || 0), 0);
+    const totalTaxNum = mappedItems.reduce((sum, it) => sum + (parseFloat(it.lineTaxTotal) || 0), 0);
+    const totalBaseExTaxNum = mappedItems.reduce((sum, it) => sum + (parseFloat(it.baseAmount) || 0), 0);
+    const rawDiscountVal = parseFloat(discount.value) || 0;
+    const discountAmt =
+      discount.type === "%"
+        ? Math.min(subTotalNum, (subTotalNum * Math.min(100, Math.abs(rawDiscountVal))) / 100)
+        : Math.min(subTotalNum, Math.abs(rawDiscountVal));
+    const tdsTaxObj = (tdsTcsType === "TCS" ? taxOptions : tdsOptions).find((t) => t.id === tdsTcsTax);
+    const tdsBase = applyDiscountAfterTax ? totalBaseExTaxNum : Math.max(0, totalBaseExTaxNum - discountAmt);
+    const tdsAmt = tdsTaxObj ? (tdsBase * (parseFloat(tdsTaxObj.rate) || 0)) / 100 : 0;
+    const adjNum = parseFloat(adjustment) || 0;
+    const finalTotalNum = Math.max(0, subTotalNum - discountAmt - tdsAmt + adjNum);
+
+    return {
+      vendorId: selectedVendor?._id || selectedVendor?.id || null,
+      vendorName: (vendorName || selectedVendor?.displayName || selectedVendor?.companyName || "").trim(),
+      branch: branch || ownStoreName || "Warehouse",
+      billNumber: effectiveBillNumber,
+      orderNumber: orderNumber || "",
+      billDate: parseBillDateString(billDate) || new Date(),
+      dueDate: parseBillDateString(dueDate) || parseBillDateString(billDate) || new Date(),
+      sourceOfSupply: sourceOfSupply || "",
+      destinationOfSupply: destinationOfSupply || "[KL] - Kerala",
+      warehouse: warehouse || ownStoreName || "Warehouse",
+      items: mappedItems,
+      discount: { value: discount.value, type: discount.type },
+      applyDiscountAfterTax: Boolean(applyDiscountAfterTax),
+      totalTaxAmount: parseFloat(totalTaxAmount) || parseFloat(totalTaxNum.toFixed(2)) || 0,
+      tdsTcsType: tdsTcsType || "",
+      tdsTcsTax: tdsTcsTax || "",
+      tdsTcsAmount: parseFloat(tdsAmt.toFixed(2)) || 0,
+      adjustment: adjNum,
+      subTotal: parseFloat(subTotalNum.toFixed(2)) || 0,
+      discountAmount: parseFloat(discountAmt.toFixed(2)) || 0,
+      totalTax: parseFloat(totalTaxNum.toFixed(2)) || 0,
+      finalTotal: parseFloat(finalTotalNum.toFixed(2)) || 0,
+      userId,
+      locCode,
+      status: "draft",
+    };
+  };
+
+  // Serialized, race-free automatic draft sync — adds/updates every item in the current draft bill immediately
+  const flushDraftAutoSave = async (rowsOverride = null) => {
+    if (loadingBillRef.current || manualSavingRef.current) return;
+    if (billStatusRef.current !== "draft") return;
+
+    const targetRows = rowsOverride || tableRows;
+    const payload = buildDraftPayloadFromRows(targetRows);
+    if (!payload) return;
+
+    const signature = JSON.stringify(payload);
+    if (signature === lastSyncedDraftSigRef.current && activeBillIdRef.current) {
+      return;
+    }
+
+    if (draftSaveInFlightRef.current) {
+      draftSaveQueuedRowsRef.current = targetRows;
+      return;
+    }
+
+    const runSave = async (savePayload, saveSig) => {
+      setDraftSyncState("saving");
+      try {
+        const existingId = activeBillIdRef.current;
+        const method = existingId ? "PUT" : "POST";
+        const url = existingId
+          ? `${API_URL}/api/purchase/bills/${existingId}`
+          : `${API_URL}/api/purchase/bills`;
+
+        const response = await fetch(url, {
+          method,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(savePayload),
+        });
+
+        if (!response.ok) {
+          const errData = await response.json().catch(() => ({}));
+          throw new Error(errData.message || `Auto-save failed (${response.status})`);
+        }
+
+        const savedBill = await response.json();
+        const savedId = savedBill._id || savedBill.id || existingId;
+        if (savedId && !activeBillIdRef.current) {
+          activeBillIdRef.current = savedId;
+          setActiveBillId(savedId);
+          // Keep URL synced to the live draft so browser refresh resumes the same draft bill
+          if (typeof window !== "undefined" && window.location.pathname === "/purchase/bills/new") {
+            window.history.replaceState(null, "", `/purchase/bills/${savedId}/edit`);
+          }
+        }
+        lastSyncedDraftSigRef.current = saveSig;
+        const nowStr = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+        setDraftSyncState("saved");
+        setDraftSyncInfo({ count: savePayload.items.length, time: nowStr, error: "" });
+      } catch (err) {
+        console.warn("Draft auto-save error:", err);
+        setDraftSyncState("error");
+        setDraftSyncInfo((prev) => ({ ...prev, error: err.message || "Draft sync failed" }));
+      }
+    };
+
+    const promise = runSave(payload, signature).finally(() => {
+      draftSaveInFlightRef.current = null;
+      if (draftSaveQueuedRowsRef.current && !manualSavingRef.current && billStatusRef.current === "draft") {
+        const queued = draftSaveQueuedRowsRef.current;
+        draftSaveQueuedRowsRef.current = null;
+        flushDraftAutoSave(queued);
+      }
+    });
+
+    draftSaveInFlightRef.current = promise;
+    return promise;
+  };
+
+  // Automatically sync entered items & bill header changes to the current draft bill (no Save click needed)
+  useEffect(() => {
+    if (loadingBill || loadingBillRef.current || manualSavingRef.current) return;
+    if (billStatusRef.current !== "draft") return;
+
+    const hasAnyEnteredItem = tableRows.some((r) => (r.item || r.itemData?.itemName || "").trim() !== "");
+    if (!hasAnyEnteredItem && !activeBillIdRef.current) return;
+
+    if (draftDebounceTimerRef.current) {
+      clearTimeout(draftDebounceTimerRef.current);
+    }
+    draftDebounceTimerRef.current = setTimeout(() => {
+      flushDraftAutoSave(tableRows);
+    }, 550);
+
+    return () => {
+      if (draftDebounceTimerRef.current) {
+        clearTimeout(draftDebounceTimerRef.current);
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    tableRows,
+    vendorName,
+    selectedVendor,
+    billNumber,
+    orderNumber,
+    billDate,
+    dueDate,
+    warehouse,
+    branch,
+    sourceOfSupply,
+    destinationOfSupply,
+    discount.value,
+    discount.type,
+    applyDiscountAfterTax,
+    totalTaxAmount,
+    tdsTcsType,
+    tdsTcsTax,
+    adjustment,
+    loadingBill,
+  ]);
+
   const handleSaveBill = async (status) => {
     // Validate required fields
     if (!billNumber || !billDate || !selectedVendor) {
@@ -3152,17 +3657,30 @@ ${storeNameZpl}^FO81,21
       return;
     }
 
+    // Cancel pending debounce and wait for any in-flight draft auto-save so we update cleanly
+    if (draftDebounceTimerRef.current) {
+      clearTimeout(draftDebounceTimerRef.current);
+    }
+    manualSavingRef.current = true;
+    draftSaveQueuedRowsRef.current = null;
+    if (draftSaveInFlightRef.current) {
+      try {
+        await draftSaveInFlightRef.current;
+      } catch {}
+    }
+
     setSaving(true);
     try {
       // Get user info
       const userStr = localStorage.getItem("rootfinuser");
       const user = userStr ? JSON.parse(userStr) : null;
-      const userId = user?._id || user?.id || user?.email || user?.locCode || null;
+      const userId = user?.email || user?._id || user?.id || user?.locCode || null;
       const locCode = user?.locCode || "";
 
       if (!userId) {
         alert("User not logged in. Please log in to save bills.");
         setSaving(false);
+        manualSavingRef.current = false;
         return;
       }
 
@@ -3327,7 +3845,9 @@ ${storeNameZpl}^FO81,21
       for (const row of validRows) {
         const finalItemName = (row.item || row.itemData?.itemName || "").trim();
         const rowQtyNum = parseFloat(row.quantity) || 0;
-        const totalPieceCount = Math.max(1, Math.round(rowQtyNum));
+        const rowStickerQty = getStickerQty(row);
+        const splitIntoPieces = shouldSplitRowByPiece(row);
+        const totalPieceCount = splitIntoPieces ? Math.max(1, Math.round(rowQtyNum)) : 1;
         const pieceCodes = getPieceCodesForRow(row);
         const rowCost = parseFloat(row.rate) || 0;
         const rowSelling = parseFloat(row.sellingPrice) || 0;
@@ -3349,7 +3869,8 @@ ${storeNameZpl}^FO81,21
             pieceIndex: pIdx,
             totalPieceCount,
             finalItemName,
-            rowQuantity: 1,
+            rowQuantity: splitIntoPieces ? 1 : rowQtyNum,
+            rowStickerQuantity: splitIntoPieces ? 1 : rowStickerQty,
             rowCost,
             rowSelling,
             rowSku: pieceSku,
@@ -3487,13 +4008,16 @@ ${storeNameZpl}^FO81,21
           processedItems.push({
             itemId: matchedItem?._id || matchedItem?.id || row.itemId || row.itemData?._id || null,
             itemGroupId: groupId,
+            groupName: row.groupName || row.pendingGroup?.groupName || row.pendingGroup?.name || row.itemData?.groupName || "",
+            category: row.category || "BR code",
             createdByBill: Boolean(itemEntry.isNew),
             itemName: finalItemName,
             itemDescription: row.itemDescription || "",
             image: row.image || "",
             size: rowSize,
             hsnCode: rowHsn,
-            quantity: 1,
+            quantity: itemEntry.rowQuantity,
+            stickerQuantity: itemEntry.rowStickerQuantity,
             rate: rowCost,
             sellingPrice: rowSelling,
             mrp: parseFloat(row.mrp) || rowSelling || 0,
@@ -3596,6 +4120,8 @@ ${storeNameZpl}^FO81,21
         processedItems.push({
           itemId: itemId,
           itemGroupId: null,
+          groupName: "",
+          category: row.category || "BR code",
           createdByBill: Boolean(itemEntry.isNew),
           itemName: finalItemName,
           itemDescription: row.itemDescription || "",
@@ -3605,7 +4131,8 @@ ${storeNameZpl}^FO81,21
           itemSku: rowSku,
           sku: rowSku,
           itemCode: rowItemCode,
-          quantity: 1,
+          quantity: itemEntry.rowQuantity,
+          stickerQuantity: itemEntry.rowStickerQuantity,
           rate: rowCost,
           sellingPrice: rowSelling,
           mrp: parseFloat(row.mrp) || rowSelling || 0,
@@ -3678,10 +4205,14 @@ ${storeNameZpl}^FO81,21
         createdGroupIds: Object.values(newGroupsMap).filter(Boolean),
       };
 
-      // Save to MongoDB
-      const method = isEditMode ? "PUT" : "POST";
-      const url = isEditMode ? `${API_URL}/api/purchase/bills/${billId}` : `${API_URL}/api/purchase/bills`;
-      
+      // Save to MongoDB (update existing auto-saved draft bill if one was already created)
+      const effectiveBillId = activeBillIdRef.current || (isEditMode ? billId : null);
+      const isUpdatingExisting = Boolean(effectiveBillId);
+      const method = isUpdatingExisting ? "PUT" : "POST";
+      const url = isUpdatingExisting
+        ? `${API_URL}/api/purchase/bills/${effectiveBillId}`
+        : `${API_URL}/api/purchase/bills`;
+
       const response = await fetch(url, {
         method: method,
         headers: {
@@ -3691,7 +4222,7 @@ ${storeNameZpl}^FO81,21
       });
 
       if (!response.ok) {
-        let errorMessage = isEditMode ? "Failed to update bill" : "Failed to save bill";
+        let errorMessage = isUpdatingExisting ? "Failed to update bill" : "Failed to save bill";
         try {
           const errorData = await response.json();
           errorMessage = errorData.message || errorData.error || errorMessage;
@@ -3702,18 +4233,42 @@ ${storeNameZpl}^FO81,21
       }
 
       const savedBill = await response.json();
+      const savedId = savedBill._id || savedBill.id;
+      if (savedId) {
+        activeBillIdRef.current = savedId;
+        setActiveBillId(savedId);
+      }
+      billStatusRef.current = status;
+      setBillStatus(status);
       alert(`Bill ${isEditMode ? "updated" : "saved"} successfully as ${status === "draft" ? "Draft" : "Completed"}`);
-      navigate(`/purchase/bills/${savedBill._id || savedBill.id}`);
+      navigate(`/purchase/bills/${savedId}`);
     } catch (error) {
       console.error("Error saving bill:", error);
       alert(error.message || "Failed to save bill. Please try again.");
     } finally {
+      manualSavingRef.current = false;
       setSaving(false);
     }
   };
 
-  // Enter key to save bill - DISABLED to prevent auto-saving and allow Enter for barcode printing
-  // useEnterToSave(() => handleSaveBill("completed"), saving);
+  // Rapid keyboard-first navigation for high-volume store billing:
+  // Enter -> Next field | Shift+Enter -> Previous | ↑↓ + Enter -> Dropdown select & next
+  // Ctrl+S / Alt+S / Esc→S -> Save & Complete | Alt+D -> Save Draft | Alt+N -> Add Row
+  useKeyboardFormNav({
+    containerRef: formContainerRef,
+    onSave: () => handleSaveBill("completed"),
+    onSaveDraft: () => handleSaveBill("draft"),
+    onAddRow: () => handleAddNewRow(true),
+    enabled:
+      !saving &&
+      !loadingBill &&
+      !showBulkAddModal &&
+      !showAddToGroupModal &&
+      !showGroupItemModal &&
+      !showNewTaxModal &&
+      !printModalData,
+    autoFocusFirst: !isEditMode,
+  });
 
   const handleFileUpload = (e) => {
     const files = Array.from(e.target.files || []);
@@ -3757,27 +4312,65 @@ ${storeNameZpl}^FO81,21
   };
 
   return (
-    <div className="invoice-page-wrapper min-h-screen bg-[#FAFAFA] text-[#212121]">
+    <div
+      ref={formContainerRef}
+      data-kb-form="true"
+      className="invoice-page-wrapper min-h-screen bg-[#FAFAFA] text-[#212121]"
+    >
       <Header title={isEditMode ? "Edit Bill" : "Add New Bill"} />
       <div className={`transition-all duration-300 ${isSidebarOpen ? 'ml-[240px]' : 'ml-0'}`}>
         {/* Clean Page Title Header */}
         <div className="bg-white px-6 md:px-8 py-4 border-b border-[#E5E5E5] flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <h1 className="text-[18px] font-semibold text-[#1B1B1B] leading-snug">
-              {isEditMode ? "Edit Bill" : "New Bill"}
-            </h1>
-            <p className="text-[12px] text-[#8A8A8A] mt-0.5">
-              Create and manage purchase bills
-            </p>
+          <div className="flex items-center gap-3 flex-wrap">
+            <div>
+              <h1 className="text-[18px] font-semibold text-[#1B1B1B] leading-snug">
+                {isEditMode ? "Edit Bill" : "New Bill"}
+              </h1>
+              <p className="text-[12px] text-[#8A8A8A] mt-0.5">
+                Create and manage purchase bills
+              </p>
+            </div>
+            {billStatus === "draft" && (
+              <div className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-medium border bg-[#FAFAFA] border-[#E5E5E5] text-[#525252]">
+                {draftSyncState === "saving" ? (
+                  <>
+                    <Loader2 size={12} className="animate-spin text-[#F2572B]" />
+                    <span>Saving draft...</span>
+                  </>
+                ) : draftSyncState === "saved" ? (
+                  <>
+                    <span className="w-2 h-2 rounded-full bg-[#16A34A]" />
+                    <span className="text-[#15803D]">
+                      Draft auto-saved ({draftSyncInfo.count} item{draftSyncInfo.count === 1 ? "" : "s"}
+                      {draftSyncInfo.time ? ` · ${draftSyncInfo.time}` : ""})
+                    </span>
+                  </>
+                ) : draftSyncState === "error" ? (
+                  <>
+                    <span className="w-2 h-2 rounded-full bg-[#EF4444]" />
+                    <span className="text-[#DC2626]" title={draftSyncInfo.error}>
+                      Draft sync failed
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    <span className="w-2 h-2 rounded-full bg-[#9CA3AF]" />
+                    <span>Items auto-save to draft</span>
+                  </>
+                )}
+              </div>
+            )}
           </div>
-          <button
-            type="button"
-            onClick={() => navigate("/purchase/bills")}
-            className="inline-flex items-center gap-1.5 h-[38px] px-4 rounded-[10px] border border-[#E5E5E5] bg-white hover:bg-[#FAFAFA] text-[13px] font-medium text-[#F2572B] transition-colors cursor-pointer"
-          >
-            <X size={14} className="text-[#F2572B]" />
-            <span>Close</span>
-          </button>
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <button
+              type="button"
+              onClick={() => navigate("/purchase/bills")}
+              className="inline-flex items-center gap-1.5 h-[38px] px-4 rounded-[10px] border border-[#E5E5E5] bg-white hover:bg-[#FAFAFA] text-[13px] font-medium text-[#F2572B] transition-colors cursor-pointer"
+            >
+              <X size={14} className="text-[#F2572B]" />
+              <span>Close</span>
+            </button>
+          </div>
         </div>
 
         {/* Main Form Content */}
@@ -3796,6 +4389,7 @@ ${storeNameZpl}^FO81,21
                 </label>
                 <VendorDropdown
                   value={selectedVendor}
+                  autoFocus={!isEditMode}
                   onChange={(vendor) => {
                     setSelectedVendor(vendor);
                     setVendorName(vendor ? (vendor.displayName || vendor.companyName || "") : "");
@@ -3833,6 +4427,8 @@ ${storeNameZpl}^FO81,21
                   <input
                     ref={billDateInputRef}
                     type="date"
+                    tabIndex={-1}
+                    data-kb-skip="true"
                     value={convertToDateInputFormat(billDate)}
                     onChange={(e) => {
                       if (e.target.value) {
@@ -3891,17 +4487,27 @@ ${storeNameZpl}^FO81,21
                   Warehouse <span className="text-[#EF4444]">*</span>
                 </label>
                 <div className="relative">
-                  <AppSelect
-                    value={warehouse}
-                    onChange={(e) => {
-                      setWarehouse(e.target.value);
-                      setBranch(e.target.value);
-                    }}
-                  >
-                    {storeNameOptions(backendStores, warehouse).map((name) => (
-                      <option key={name} value={name}>{name}</option>
-                    ))}
-                  </AppSelect>
+                  {isAdminOrWarehouseUser ? (
+                    <AppSelect
+                      value={warehouse}
+                      onChange={(e) => {
+                        setWarehouse(e.target.value);
+                        setBranch(e.target.value);
+                      }}
+                    >
+                      {storeNameOptions(backendStores, warehouse).map((name) => (
+                        <option key={name} value={name}>{name}</option>
+                      ))}
+                    </AppSelect>
+                  ) : (
+                    <input
+                      type="text"
+                      value={warehouse}
+                      readOnly
+                      className="rf-input !h-[42px] bg-[#F4F4F5] text-[#525252] cursor-not-allowed"
+                      title="Scoped to your store"
+                    />
+                  )}
                 </div>
               </div>
             </div>
@@ -3950,6 +4556,8 @@ ${storeNameZpl}^FO81,21
                   <input
                     ref={dueDateInputRef}
                     type="date"
+                    tabIndex={-1}
+                    data-kb-skip="true"
                     value={convertToDateInputFormat(dueDate)}
                     onChange={(e) => {
                       if (e.target.value) {
@@ -4030,6 +4638,7 @@ ${storeNameZpl}^FO81,21
                     <th className="px-3 py-3.5 font-semibold uppercase w-28 text-left whitespace-nowrap">ITEM CODE</th>
                     <th className="px-3 py-3.5 font-semibold uppercase w-28 text-left whitespace-nowrap">HSN CODE</th>
                     <th className="px-3 py-3.5 font-semibold uppercase w-28 text-center whitespace-nowrap">QUANTITY</th>
+                    <th className="px-3 py-3.5 font-semibold uppercase w-28 text-center whitespace-nowrap">STICKER QTY</th>
                     <th className="px-3 py-3.5 font-semibold uppercase w-36 text-left whitespace-nowrap">TAX</th>
                     <th className="px-3 py-3.5 font-semibold uppercase w-28 text-left whitespace-nowrap">COST PRICE</th>
                     <th className="px-3 py-3.5 font-semibold uppercase w-24 text-center whitespace-nowrap">PERCENTAGE</th>
@@ -4049,6 +4658,7 @@ ${storeNameZpl}^FO81,21
                     mrpNum > 0;
                   const pieceCodes = getPieceCodesForRow(row);
                   const qtyNum = Math.max(1, Math.round(parseFloat(row.quantity) || 1));
+                  const stickerQtyNum = getStickerQty(row);
 
                   return (
                     <tr key={row.id} className="hover:bg-gray-50/60 transition-colors">
@@ -4120,10 +4730,17 @@ ${storeNameZpl}^FO81,21
                             {pieceCodes.length > 0 && (
                               <div className="mt-1 space-y-1">
                                 {pieceCodes.length === 1 ? (
-                                  <div className="text-[11px] font-semibold text-purple-700 bg-purple-50/90 border border-purple-200/80 px-2 py-0.5 inline-flex items-center gap-1.5 shadow-2xs">
-                                    <Barcode size={12} className="text-purple-600" />
-                                    <span className="text-gray-500 font-normal">SKU:</span>
-                                    <span className="font-mono tracking-wide">{pieceCodes[0]}</span>
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <div className="text-[11px] font-semibold text-purple-700 bg-purple-50/90 border border-purple-200/80 px-2 py-0.5 inline-flex items-center gap-1.5 shadow-2xs">
+                                      <Barcode size={12} className="text-purple-600" />
+                                      <span className="text-gray-500 font-normal">SKU:</span>
+                                      <span className="font-mono tracking-wide">{pieceCodes[0]}</span>
+                                    </div>
+                                    {(qtyNum > 1 || stickerQtyNum !== qtyNum) && (
+                                      <span className="text-[10px] font-medium text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5">
+                                        {qtyNum} unit{qtyNum === 1 ? "" : "s"} · {stickerQtyNum} sticker{stickerQtyNum === 1 ? "" : "s"}
+                                      </span>
+                                    )}
                                   </div>
                                 ) : (
                                   <div className="flex flex-wrap items-center gap-1.5">
@@ -4259,6 +4876,53 @@ ${storeNameZpl}^FO81,21
                         </div>
                       </td>
 
+                      {/* Sticker Quantity with Stepper (controls how many stickers print) */}
+                      <td className="px-3 py-3 align-top">
+                        <div
+                          className="flex items-center justify-center border border-gray-200 rounded-none h-8 bg-white px-1"
+                          title="Number of stickers to print for this item (independent of item quantity)"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const current = getStickerQty(row);
+                              if (current > 0) {
+                                handleUpdateRow(row.id, "stickerQuantity", String(current - 1));
+                              }
+                            }}
+                            className="w-5 h-5 flex items-center justify-center text-gray-500 hover:text-gray-900 text-xs font-semibold cursor-pointer"
+                          >
+                            −
+                          </button>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            value={row.stickerQuantity !== undefined && row.stickerQuantity !== null ? row.stickerQuantity : "1"}
+                            onChange={(e) => {
+                              const cleaned = e.target.value.replace(/[^0-9]/g, "");
+                              handleUpdateRow(row.id, "stickerQuantity", cleaned);
+                            }}
+                            onBlur={() => {
+                              if (row.stickerQuantity === "" || row.stickerQuantity === undefined || row.stickerQuantity === null) {
+                                handleUpdateRow(row.id, "stickerQuantity", "1");
+                              }
+                            }}
+                            aria-label="Sticker Quantity"
+                            className="w-8 text-center text-xs font-medium text-gray-900 border-none outline-none focus:ring-0 p-0"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const current = getStickerQty(row);
+                              handleUpdateRow(row.id, "stickerQuantity", String(current + 1));
+                            }}
+                            className="w-5 h-5 flex items-center justify-center text-gray-500 hover:text-gray-900 text-xs font-semibold cursor-pointer"
+                          >
+                            +
+                          </button>
+                        </div>
+                      </td>
+
                       {/* Tax */}
                       <td className="px-3 py-3 align-top min-w-[140px]">
                         <div className="relative w-full">
@@ -4309,12 +4973,6 @@ ${storeNameZpl}^FO81,21
                           placeholder="%"
                           value={row.percentage !== undefined && row.percentage !== null ? row.percentage : ""}
                           onChange={(e) => handleUpdateRow(row.id, "percentage", e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") {
-                              e.preventDefault();
-                              e.stopPropagation();
-                            }
-                          }}
                           className="w-full h-8 rounded-none border border-gray-200 bg-white px-2.5 text-xs text-gray-900 text-center focus:border-purple-600 focus:outline-none focus:ring-1 focus:ring-purple-600"
                         />
                       </td>
@@ -4326,12 +4984,6 @@ ${storeNameZpl}^FO81,21
                           placeholder="0.00"
                           value={row.sellingPrice !== undefined ? row.sellingPrice : ""}
                           onChange={(e) => handleUpdateRow(row.id, "sellingPrice", e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") {
-                              e.preventDefault();
-                              e.stopPropagation();
-                            }
-                          }}
                           className="w-full h-8 rounded-none border border-gray-200 bg-white px-2.5 text-xs text-gray-900 focus:border-purple-600 focus:outline-none focus:ring-1 focus:ring-purple-600"
                         />
                       </td>
@@ -4340,6 +4992,7 @@ ${storeNameZpl}^FO81,21
                       <td className="px-3 py-3 align-top">
                         <input
                           type="text"
+                          data-kb-custom-enter="true"
                           placeholder="0.00 *"
                           value={row.mrp !== undefined && row.mrp !== null ? row.mrp : ""}
                           onChange={(e) => handleUpdateRow(row.id, "mrp", e.target.value)}
@@ -4347,16 +5000,27 @@ ${storeNameZpl}^FO81,21
                             if (e.key === "Enter") {
                               e.preventDefault();
                               e.stopPropagation();
+                              if (e.shiftKey) {
+                                focusNextField(e.target, formContainerRef.current, -1);
+                                return;
+                              }
+                              // Immediately add/sync this entered item to the current draft bill
+                              flushDraftAutoSave(tableRows);
                               const currentMrp = parseFloat(row.mrp);
                               if (row.mrp === undefined || row.mrp === null || String(row.mrp).trim() === "" || isNaN(currentMrp) || currentMrp <= 0) {
                                 showTagToast("Please enter a valid MRP before printing", "error");
                                 return;
                               }
-                              // Direct instant native thermal print without opening modal (zero touch points!)
+                              // Direct instant native thermal print based on stickerQuantity
                               handleDirectNativeThermalPrint(row, null, true);
-                              const isLastRow = tableRows[tableRows.length - 1]?.id === row.id;
+                              const rowIdx = tableRows.findIndex((r) => r.id === row.id);
+                              const isLastRow = rowIdx === tableRows.length - 1;
                               if (isLastRow) {
-                                handleAddNewRow();
+                                handleAddNewRow(true);
+                              } else {
+                                const nextRowId = tableRows[rowIdx + 1]?.id;
+                                const nextInput = formContainerRef.current?.querySelector(`[data-bill-row-first="${nextRowId}"]`);
+                                if (nextInput) focusAndSelectField(nextInput);
                               }
                             }
                           }}
@@ -4367,6 +5031,19 @@ ${storeNameZpl}^FO81,21
                       {/* Actions */}
                       <td className="px-3 py-3 align-top pt-3.5">
                         <div className="flex items-center justify-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleDirectNativeThermalPrint(row, null, true)}
+                            disabled={!hasValidMrp || stickerQtyNum <= 0}
+                            className="w-8 h-8 rounded-[8px] bg-[#ECFDF5] text-[#059669] hover:bg-[#D1FAE5] disabled:opacity-40 disabled:cursor-not-allowed flex items-center justify-center transition-colors cursor-pointer"
+                            title={
+                              stickerQtyNum <= 0
+                                ? "Sticker Qty is 0"
+                                : `Print ${stickerQtyNum} sticker${stickerQtyNum === 1 ? "" : "s"}`
+                            }
+                          >
+                            <Printer size={14} />
+                          </button>
                           {qtyNum > 1 && (
                             <button
                               type="button"
@@ -4406,7 +5083,7 @@ ${storeNameZpl}^FO81,21
           <div className="p-4 bg-white flex items-center gap-3 border-t border-[#F0F0F0]">
             <button
               type="button"
-              onClick={handleAddNewRow}
+              onClick={() => handleAddNewRow(true)}
               className="h-[38px] px-4 inline-flex items-center gap-1.5 justify-center rounded-[10px] bg-[#F4F4F5] hover:bg-[#E5E5E5] text-[#212121] text-[13px] font-medium transition-colors cursor-pointer"
             >
               <Plus size={14} />
@@ -5546,7 +6223,8 @@ ${storeNameZpl}^FO81,21
                     ₹{parseFloat(printModalData.mrp || 0).toFixed(2)}
                   </div>
                   <div className="text-[11px] text-slate-500 mt-0.5">
-                    Quantity: <span className="font-semibold text-slate-700">{Math.max(1, Math.round(parseFloat(printModalData.quantity) || 1))} tag(s)</span>
+                    Sticker Qty: <span className="font-semibold text-slate-700">{getStickerQty(printModalData)} sticker(s)</span>
+                    <span className="text-slate-400"> · Item Qty: {parseFloat(printModalData.quantity) || 1}</span>
                   </div>
                 </div>
               </div>
@@ -5721,7 +6399,7 @@ ${storeNameZpl}^FO81,21
             {/* Modal Footer */}
             <div className="px-6 py-3.5 bg-slate-50 border-t border-slate-200 flex items-center justify-between">
               <span className="text-xs text-slate-500">
-                Ready to print <span className="font-semibold text-slate-700">{Math.max(1, Math.round(parseFloat(printModalData.quantity) || 1))}</span> label(s)
+                Ready to print <span className="font-semibold text-slate-700">{getStickerQty(printModalData)}</span> sticker(s)
               </span>
               <button
                 type="button"

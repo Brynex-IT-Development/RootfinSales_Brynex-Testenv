@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from "react";
-import { useEnterToSave } from "../hooks/useEnterToSave";
+import React, { useState, useEffect, useRef } from "react";
+import { useKeyboardFormNav } from "../hooks/useKeyboardFormNav";
 import Select from "react-select";
 import { appSelectStyles } from "../components/AppSelect.jsx";
 import Header from "../components/Header";
@@ -36,6 +36,7 @@ const AdminClose = () => {
   );
 
   const isSidebarOpen = useSidebar();
+  const formContainerRef = useRef(null);
   const currentUser = JSON.parse(localStorage.getItem("rootfinuser") || "{}");
   const email = currentUser?.email;
 
@@ -164,9 +165,12 @@ const AdminClose = () => {
     }
   };
 
-  useEnterToSave((e) => {
-    handleSubmit();
-  }, loading);
+  useKeyboardFormNav({
+    containerRef: formContainerRef,
+    onSave: () => handleSubmit(),
+    enabled: !loading,
+    autoFocusFirst: false,
+  });
 
   return (
     <>
@@ -174,7 +178,7 @@ const AdminClose = () => {
         <title>Admin Close | RootFin</title>
       </Helmet>
 
-      <div className="min-h-screen bg-[#FFFFFF]">
+      <div ref={formContainerRef} data-kb-form="true" className="min-h-screen bg-[#FFFFFF]">
         <Header title="Admin Close" />
 
         <div
@@ -183,7 +187,7 @@ const AdminClose = () => {
           }`}
         >
           {/* Clean Page Title Header */}
-          <div className="bg-white px-8 py-4 border-b border-[#E5E5E5] flex items-center justify-between">
+          <div className="bg-white px-8 py-4 border-b border-[#E5E5E5] flex items-center justify-between gap-4">
             <h1 className="text-[18px] font-semibold text-[#212121]">Admin Close</h1>
           </div>
 

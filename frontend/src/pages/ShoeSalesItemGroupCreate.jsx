@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, useMemo, useCallback } from "react";
-import { useEnterToSave } from "../hooks/useEnterToSave";
+import { useKeyboardFormNav } from "../hooks/useKeyboardFormNav";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { Trash2, ArrowLeft, X, ChevronDown, Search, Settings, Check, ShoppingBag, ShoppingCart, Edit, MoreHorizontal, Package, Layers, Plus, Info, AlertCircle, Warehouse, DollarSign } from "lucide-react";
 import Header from "../components/Header";
@@ -53,6 +53,7 @@ const unitOptions = [
 
 const ShoeSalesItemGroupCreate = () => {
   const isSidebarOpen = useSidebar();
+  const formContainerRef = useRef(null);
   const { id } = useParams();
   const navigate = useNavigate();
 
@@ -954,11 +955,15 @@ const ShoeSalesItemGroupCreate = () => {
     }
   };
 
-  // Enter key to save item group
-  useEnterToSave((e) => {
-    const syntheticEvent = e || { preventDefault: () => {} };
-    handleSave(syntheticEvent);
-  }, loading);  if (loading) {
+  // Rapid keyboard-first flow: Enter -> next field | ↑↓+Enter -> dropdown | S -> Save
+  useKeyboardFormNav({
+    containerRef: formContainerRef,
+    onSave: () => handleSave({ preventDefault: () => {} }),
+    enabled: !loading,
+    autoFocusFirst: !isEditMode,
+  });
+
+  if (loading) {
     return (
       <div className={`transition-all duration-300 min-h-screen bg-[#FAFAFA] p-6 flex items-center justify-center ${isSidebarOpen ? 'ml-[240px]' : 'ml-0'}`}>
         <div className="rounded-2xl border border-gray-200/80 bg-white shadow-md p-8 text-center max-w-sm w-full">
@@ -972,12 +977,12 @@ const ShoeSalesItemGroupCreate = () => {
   const selectedTaxRateValue = intraStateTaxRate || interStateTaxRate;
 
   return (
-    <div className="invoice-page-wrapper min-h-screen bg-[#FAFAFA] text-[#212121]">
+    <div ref={formContainerRef} data-kb-form="true" className="invoice-page-wrapper min-h-screen bg-[#FAFAFA] text-[#212121]">
       <Header title={isEditMode ? "Edit Item Group" : "Add Item Group"} />
 
       <div className={`transition-all duration-300 ${isSidebarOpen ? 'ml-[240px]' : 'ml-0'}`}>
         {/* Clean Page Title Header */}
-        <div className="bg-white px-6 md:px-8 py-4 border-b border-[#E5E5E5] flex items-center justify-between">
+        <div className="bg-white px-6 md:px-8 py-4 border-b border-[#E5E5E5] flex items-center justify-between gap-4">
           <h1 className="text-[18px] font-semibold text-[#212121]">
             {isEditMode ? "Edit Item Group" : "Add Item Group"}
           </h1>

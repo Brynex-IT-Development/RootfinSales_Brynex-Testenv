@@ -11,7 +11,9 @@ import useSidebar from "../hooks/useSidebar";
 import Breadcrumbs from "../components/Breadcrumbs.jsx";
 
 import AppSelect from "../components/AppSelect.jsx";
-import { useActiveStores, storeNameOptions, findStore, getWarehouseStore } from "../utils/storeService";
+import { useActiveStores, storeNameOptions, findStore, getWarehouseStore, getUserStoreName, isWarehouseStore } from "../utils/storeService";
+import { isAdminOrSuperAdmin, isWarehouseAdmin } from "../utils/roleUtils";
+import { useKeyboardFormNav } from "../hooks/useKeyboardFormNav";
 const Label = ({ children, required = false }) => (
   <span className="rf-field-label">
     {children}
@@ -759,15 +761,26 @@ const VendorDropdown = ({ value, onChange, onNewVendor }) => {
       setLoading(true);
       try {
         const userStr = localStorage.getItem("rootfinuser");
-        const user = userStr ? JSON.parse(userStr) : null;
+        let user = null;
+        try {
+          user = userStr ? JSON.parse(userStr) : null;
+        } catch {
+          user = null;
+        }
         // Use email as primary identifier
         const userId = user?.email || user?._id || user?.id || user?.locCode || null;
+        const userPower = user?.power || "";
+        const locCode = user?.locCode || "";
         
         let vendorsFromAPI = [];
         
-        if (userId) {
+        if (userId || locCode) {
           try {
-            const response = await fetch(`${API_URL}/api/purchase/vendors?userId=${userId}`);
+            const params = new URLSearchParams();
+            if (userId) params.append("userId", String(userId));
+            if (userPower) params.append("userPower", userPower);
+            if (locCode) params.append("locCode", locCode);
+            const response = await fetch(`${API_URL}/api/purchase/vendors?${params.toString()}`);
             if (response.ok) {
               const data = await response.json();
               vendorsFromAPI = Array.isArray(data) ? data : [];
@@ -1043,10 +1056,20 @@ const PurchaseOrderCreate = () => {
   const [loading, setLoading] = useState(true);
   const [orderDataLoaded, setOrderDataLoaded] = useState(false); // Track if order data has been loaded
   const [savedDeliveryAddress, setSavedDeliveryAddress] = useState(null); // Store delivery address from order
-  const [selectedVendor, setSelectedVendor] = useState(null);
-  const [branch, setBranch] = useState("Warehouse");
   // Stores come from the backend (and refresh when a new branch is added)
   const { stores: backendStores } = useActiveStores();
+  const isAdminOrWarehouseUser = Boolean(
+    isAdminOrSuperAdmin(currentuser) ||
+      isWarehouseAdmin(currentuser) ||
+      isWarehouseStore(currentuser?.locCode, backendStores)
+  );
+  const ownStoreName = !isAdminOrWarehouseUser
+    ? (getUserStoreName(currentuser, backendStores) || currentuser?.storeName || currentuser?.locName || "Warehouse")
+    : "Warehouse";
+
+  const formContainerRef = useRef(null);
+  const [selectedVendor, setSelectedVendor] = useState(null);
+  const [branch, setBranch] = useState(ownStoreName);
   // Delivery address: deliver to one of our branches (its address) or to a customer address
   const [deliveryTo, setDeliveryTo] = useState("warehouse");
   const [deliveryBranch, setDeliveryBranch] = useState(""); // "" = same as Branch
@@ -1232,14 +1255,20 @@ const PurchaseOrderCreate = () => {
   const selectedAddress = addresses.find((addr) => addr && (addr._id || addr.id) === selectedAddressId) || (addresses.length > 0 ? addresses[0] : null);
 
   // Once stores load, spell the branch exactly like the backend store
-  // (e.g. the default "Warehouse" -> the warehouse store's real name)
+  // and lock store-level users to their own store.
   useEffect(() => {
     if (!backendStores?.length) return;
+    if (!isAdminOrWarehouseUser) {
+      const myStore = findStore(currentuser?.locCode, backendStores) || findStore(ownStoreName, backendStores);
+      const canonical = myStore?.locName || ownStoreName;
+      if (canonical && branch !== canonical) setBranch(canonical);
+      return;
+    }
     const match = findStore(branch, backendStores) ||
       (branch === "Warehouse" ? getWarehouseStore(backendStores) : null);
     if (match?.locName && match.locName !== branch) setBranch(match.locName);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [backendStores, branch]);
+  }, [backendStores, branch, isAdminOrWarehouseUser, ownStoreName]);
 
   // Delivering to a branch uses that branch's address (from Manage Stores) when it has one
   const deliveryStore = deliveryTo === "warehouse" ? findStore(effectiveDeliveryBranch, backendStores) : null;
@@ -2636,11 +2665,17 @@ const PurchaseOrderCreate = () => {
     }
   };
 
-  // Enter key to save purchase order
-  useEnterToSave(() => handleSavePurchaseOrder("sent"), saving);
+  // Rapid keyboard-first flow: Enter -> next field | ↑↓+Enter -> dropdown | S / Ctrl+S -> Save
+  useKeyboardFormNav({
+    containerRef: formContainerRef,
+    onSave: () => handleSavePurchaseOrder("sent"),
+    onSaveDraft: () => handleSavePurchaseOrder("draft"),
+    enabled: !saving && !showAddressModal && !showNewAddressModal && !showNewTaxModal,
+    autoFocusFirst: !isEditMode,
+  });
 
   return (
-    <div className="invoice-page-wrapper min-h-screen bg-[#FAFAFA] text-[#212121]">
+    <div ref={formContainerRef} data-kb-form="true" className="invoice-page-wrapper min-h-screen bg-[#FAFAFA] text-[#212121]">
       <Header title={isEditMode ? "Edit Purchase Order" : "New Purchase Order"} />
 
       <div className={`transition-all duration-300 overflow-visible relative ${isSidebarOpen ? 'ml-[240px]' : 'ml-0'}`}>
@@ -2649,13 +2684,15 @@ const PurchaseOrderCreate = () => {
           <h1 className="text-[18px] font-semibold text-[#1B1B1B]">
             {isEditMode ? "Edit Purchase Order" : "New Purchase Order"}
           </h1>
-          <Link
-            to={isEditMode ? `/purchase/orders/${id}` : "/purchase/orders"}
-            className="inline-flex items-center gap-1.5 h-[38px] px-4 rounded-[10px] border border-[#E5E5E5] bg-white hover:bg-[#FAFAFA] text-[13px] font-medium text-[#F2572B] transition-colors"
-          >
-            <X size={14} className="text-[#F2572B]" />
-            <span>Close</span>
-          </Link>
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <Link
+              to={isEditMode ? `/purchase/orders/${id}` : "/purchase/orders"}
+              className="inline-flex items-center gap-1.5 h-[38px] px-4 rounded-[10px] border border-[#E5E5E5] bg-white hover:bg-[#FAFAFA] text-[13px] font-medium text-[#F2572B] transition-colors"
+            >
+              <X size={14} className="text-[#F2572B]" />
+              <span>Close</span>
+            </Link>
+          </div>
         </div>
 
         <div className="p-5 md:p-6 overflow-visible">
@@ -2678,12 +2715,21 @@ const PurchaseOrderCreate = () => {
               </div>
               <div>
                 <Label required>Branch</Label>
-                <CompactDropdown
-                  value={branch}
-                  onChange={setBranch}
-                  options={branchOptions}
-                  placeholder={backendStores.length ? "Select a branch" : "Loading branches..."}
-                />
+                {isAdminOrWarehouseUser ? (
+                  <CompactDropdown
+                    value={branch}
+                    onChange={setBranch}
+                    options={branchOptions}
+                    placeholder={backendStores.length ? "Select a branch" : "Loading branches..."}
+                  />
+                ) : (
+                  <Input
+                    value={branch}
+                    readOnly
+                    className="bg-[#F4F4F5] text-[#525252] cursor-not-allowed"
+                    title="Scoped to your store"
+                  />
+                )}
               </div>
             </div>
 
